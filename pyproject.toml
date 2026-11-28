@@ -1,0 +1,75 @@
+[project]
+name = "miniprover"
+version = "0.1.0"
+description = "A minimal Lean-inspired theorem prover for algebraic expressions, trained from scratch."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5.5",
+    "torch>=2.15.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "ty==0.0.107",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-include = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "N",    # pep8-naming
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "C4",   # flake8-comprehensions
+    "SIM",  # flake8-simplify
+    "PT",   # flake8-pytest-style
+    "PTH",  # flake8-use-pathlib
+    "NPY",  # numpy-specific rules
+    "PERF", # perflint
+    "PL",   # pylint
+    "RUF",  # ruff-specific rules
+]
+ignore = [
+    "E501",    # line length is left to the formatter
+    "N803",    # uppercase argument names (W_q, K, V)
+    # "N806",    # uppercase variables in functions (B, T, C, H)
+    "N812",    # `import torch.nn.functional as F`
+    # "F722",    # jaxtyping shape strings, e.g. Float[Tensor, "batch seq d_model"]
+    "PLR0911", # validators reject with early returns
+    "PLR0913", # model/trainer constructors take many arguments
+    "PLR0915", # training loops are long
+    # "PLR2004", # magic numbers (eps, scales, init std) are everywhere in ML code
+    "RUF001",  # allow unicode math symbols (θ, σ, ×) in strings
+    "RUF002",  # ... in docstrings
+    "RUF003",  # ... in comments
+]
+
+[tool.ruff.lint.per-file-ignores]
+"*.ipynb" = ["E402"]
+"tests/**" = ["PLR2004"]  # expected values are literals by design
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ty.src]
+include = ["src", "tests", "scripts"]
+
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "-ra"]
+strict = true
