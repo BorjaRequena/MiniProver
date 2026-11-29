@@ -14,11 +14,22 @@ class ModelConfig:
     n_heads: int = 4
     max_seq_len: int = 512
     norm_eps: float = 1e-5
+    ffn_multiple_of: int = 64
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads:
             raise ValueError(f"d_model={self.d_model} is not divisible by n_heads={self.n_heads}")
+        if self.ffn_multiple_of < 1:
+            raise ValueError(f"ffn_multiple_of must be positive, got {self.ffn_multiple_of}")
 
     @property
     def head_dim(self) -> int:
         return self.d_model // self.n_heads
+
+    @property
+    def ffn_hidden_dim(self) -> int:
+        """SwiGLU hidden size: 8/3·d_model keeps 3 matrices at the parameter count
+        of a 4·d_model two-matrix MLP. Rounded up for hardware-friendly shapes."""
+        ffn_hidden_dim = 8 * self.d_model // 3
+        multiple_of = self.ffn_multiple_of
+        return (ffn_hidden_dim + multiple_of - 1) // multiple_of * multiple_of
