@@ -45,6 +45,10 @@ class TestValidation:
         with pytest.raises(ValueError, match="divisible"):
             ModelConfig(VOCAB, d_model=100, n_heads=3)
 
+    def test_rejects_odd_head_dim(self) -> None:
+        with pytest.raises(ValueError, match="even"):
+            ModelConfig(VOCAB, d_model=60, n_heads=4)  # head_dim = 15
+
     @pytest.mark.parametrize("ffn_multiple_of", [0, -64])
     def test_rejects_non_positive_ffn_multiple_of(self, ffn_multiple_of: int) -> None:
         with pytest.raises(ValueError, match="ffn_multiple_of"):

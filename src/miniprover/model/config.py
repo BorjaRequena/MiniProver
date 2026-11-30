@@ -15,15 +15,20 @@ class ModelConfig:
     max_seq_len: int = 512
     norm_eps: float = 1e-5
     ffn_multiple_of: int = 64
+    rope_base: float = 10000.0
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads:
             raise ValueError(f"d_model={self.d_model} is not divisible by n_heads={self.n_heads}")
+        if self.d_head % 2:
+            raise ValueError(
+                f"RoPE rotates pairs of dimensions, so d_head={self.d_head} must be even"
+            )
         if self.ffn_multiple_of < 1:
             raise ValueError(f"ffn_multiple_of must be positive, got {self.ffn_multiple_of}")
 
     @property
-    def head_dim(self) -> int:
+    def d_head(self) -> int:
         return self.d_model // self.n_heads
 
     @property
