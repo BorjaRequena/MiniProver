@@ -12,6 +12,7 @@ class ModelConfig:
     d_model: int = 256
     n_layers: int = 6
     n_heads: int = 4
+    n_kv_heads: int = 2  # GQA: groups of n_heads // n_kv_heads query heads share a K/V head
     max_seq_len: int = 512
     norm_eps: float = 1e-5
     ffn_multiple_of: int = 64
@@ -20,6 +21,10 @@ class ModelConfig:
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads:
             raise ValueError(f"d_model={self.d_model} is not divisible by n_heads={self.n_heads}")
+        if self.n_kv_heads < 1 or self.n_heads % self.n_kv_heads:
+            raise ValueError(
+                f"n_heads={self.n_heads} must be a multiple of n_kv_heads={self.n_kv_heads}"
+            )
         if self.d_head % 2:
             raise ValueError(
                 f"RoPE rotates pairs of dimensions, so d_head={self.d_head} must be even"

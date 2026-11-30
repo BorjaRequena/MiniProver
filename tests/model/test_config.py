@@ -45,6 +45,15 @@ class TestValidation:
         with pytest.raises(ValueError, match="divisible"):
             ModelConfig(VOCAB, d_model=100, n_heads=3)
 
+    @pytest.mark.parametrize("n_kv_heads", [0, 3, 8])
+    def test_rejects_n_heads_not_a_multiple_of_n_kv_heads(self, n_kv_heads: int) -> None:
+        with pytest.raises(ValueError, match="n_kv_heads"):
+            ModelConfig(VOCAB, n_heads=4, n_kv_heads=n_kv_heads)
+
+    @pytest.mark.parametrize("n_kv_heads", [1, 2, 4])  # MQA, GQA, MHA
+    def test_accepts_divisors_of_n_heads(self, n_kv_heads: int) -> None:
+        assert ModelConfig(VOCAB, n_heads=4, n_kv_heads=n_kv_heads).n_kv_heads == n_kv_heads
+
     def test_rejects_odd_head_dim(self) -> None:
         with pytest.raises(ValueError, match="even"):
             ModelConfig(VOCAB, d_model=60, n_heads=4)  # head_dim = 15

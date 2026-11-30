@@ -1,5 +1,6 @@
 """Causal self-attention: an explicit reference implementation, tested on its own,
-then used as the oracle for the fused (scaled_dot_product_attention) module."""
+then used as the oracle for the fused (scaled_dot_product_attention) module.
+Every test runs for MQA, GQA and MHA (1, 2 and 4 key/value heads for 4 query heads)."""
 
 import pytest
 import torch
@@ -18,8 +19,8 @@ def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
 
     Args:
         q (Tensor): queries with shape (batch_size, n_heads, q_len, d_head)
-        k (Tensor): keys with shape (batch_size, n_heads, kv_len, d_head), q_len <= kv_len
-        v (Tensor): values with shape (batch_size, n_heads, kv_len, d_head)
+        k (Tensor): keys with shape (batch_size, n_kv_heads, kv_len, d_head), q_len <= kv_len
+        v (Tensor): values with shape (batch_size, n_kv_heads, kv_len, d_head)
     Returns:
         Tensor: shape (batch_size, n_heads, q_len, d_head), in the dtype of q.
 
@@ -30,10 +31,15 @@ def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
     scale = k.shape[-1] ** -0.5
     q_len = q.shape[-2]
     kv_len = k.shape[-2]
+    heads_per_kv_head = q.shape[1] // k.shape[1]  # GQA: n_heads // n_kv_heads
+
     diagonal = kv_len - q_len
     causal_mask = torch.tril(
         torch.ones(q_len, kv_len, device=q.device, dtype=torch.bool), diagonal=diagonal
     )
+
+    k = torch.repeat_interleave(k, heads_per_kv_head, dim=1)
+    v = torch.repeat_interleave(v, heads_per_kv_head, dim=1)
     scores = q @ k.transpose(-1, -2) * scale
     scores.masked_fill_(~causal_mask, float("-inf"))
     weights = scores.float().softmax(dim=-1).to(q.dtype)
@@ -44,15 +50,23 @@ def generator() -> torch.Generator:
     return torch.Generator().manual_seed(SEED)
 
 
-def qkv(seq: int = SEQ) -> tuple[Tensor, Tensor, Tensor]:
-    q, k, v = torch.randn(3, BATCH, N_HEADS, seq, D_HEAD, generator=generator())
+@pytest.fixture(params=[1, 2, N_HEADS], ids=["mqa", "gqa", "mha"])
+def n_kv_heads(request: pytest.FixtureRequest) -> int:
+    return request.param
+
+
+@pytest.fixture
+def qkv(n_kv_heads: int) -> tuple[Tensor, Tensor, Tensor]:
+    g = generator()
+    q = torch.randn(BATCH, N_HEADS, SEQ, D_HEAD, generator=g)
+    k, v = torch.randn(2, BATCH, n_kv_heads, SEQ, D_HEAD, generator=g)
     return q, k, v
 
 
 @pytest.fixture
-def attn() -> CausalSelfAttention:
+def attn(n_kv_heads: int) -> CausalSelfAttention:
     torch.manual_seed(SEED)
-    return CausalSelfAttention(D_MODEL, N_HEADS, RoPE())
+    return CausalSelfAttention(D_MODEL, N_HEADS, RoPE(), n_kv_heads=n_kv_heads)
 
 
 @pytest.fixture
@@ -61,25 +75,45 @@ def x() -> Tensor:
 
 
 class TestReference:
-    def test_matches_sdpa_when_queries_and_keys_have_the_same_length(self) -> None:
-        q, k, v = qkv()
-        expected = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    def test_matches_sdpa_when_queries_and_keys_have_the_same_length(
+        self, qkv: tuple[Tensor, Tensor, Tensor]
+    ) -> None:
+        q, k, v = qkv
+        expected = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
         torch.testing.assert_close(reference_attention(q, k, v), expected)
 
-    def test_first_query_copies_the_first_value(self) -> None:
-        q, k, v = qkv()
-        torch.testing.assert_close(reference_attention(q, k, v)[..., 0, :], v[..., 0, :])
+    def test_query_head_h_uses_kv_head_h_floordiv_group_size(
+        self, qkv: tuple[Tensor, Tensor, Tensor], n_kv_heads: int
+    ) -> None:
+        # contiguous groups (SDPA's convention): heads 0..g-1 share kv head 0, and so on
+        q, k, v = qkv
+        kv_head = [h // (N_HEADS // n_kv_heads) for h in range(N_HEADS)]
+        expected = reference_attention(q, k[:, kv_head], v[:, kv_head])  # plain MHA
+        torch.testing.assert_close(reference_attention(q, k, v), expected)
 
-    def test_one_query_against_a_prefix_matches_that_row(self) -> None:
+    def test_first_query_copies_the_first_value_of_its_kv_head(
+        self, qkv: tuple[Tensor, Tensor, Tensor], n_kv_heads: int
+    ) -> None:
+        q, k, v = qkv
+        out = reference_attention(q, k, v)
+        for h in range(N_HEADS):
+            kv_head = h // (N_HEADS // n_kv_heads)
+            torch.testing.assert_close(out[:, h, 0], v[:, kv_head, 0])
+
+    def test_one_query_against_a_prefix_matches_that_row(
+        self, qkv: tuple[Tensor, Tensor, Tensor]
+    ) -> None:
         # decoding step t: one new query, keys/values for positions 0..t
-        q, k, v = qkv()
+        q, k, v = qkv
         full = reference_attention(q, k, v)
         for t in range(SEQ):
             step = reference_attention(q[..., t : t + 1, :], k[..., : t + 1, :], v[..., : t + 1, :])
             torch.testing.assert_close(step, full[..., t : t + 1, :])
 
-    def test_bf16_inputs_give_bf16_outputs_close_to_fp32(self) -> None:
-        q, k, v = qkv()
+    def test_bf16_inputs_give_bf16_outputs_close_to_fp32(
+        self, qkv: tuple[Tensor, Tensor, Tensor]
+    ) -> None:
+        q, k, v = qkv
         out = reference_attention(q.bfloat16(), k.bfloat16(), v.bfloat16())
         assert out.dtype == torch.bfloat16
         torch.testing.assert_close(out.float(), reference_attention(q, k, v), atol=3e-2, rtol=3e-2)
@@ -89,19 +123,32 @@ class TestModule:
     def test_output_has_the_input_shape(self, attn: CausalSelfAttention, x: Tensor) -> None:
         assert attn(x).shape == x.shape
 
-    def test_has_four_bias_free_projections(self, attn: CausalSelfAttention) -> None:
-        params = list(attn.parameters())
-        assert len(params) == 4
-        assert all(p.shape == (D_MODEL, D_MODEL) for p in params)
+    def test_projections_are_bias_free_with_kv_width_n_kv_heads_times_d_head(
+        self, attn: CausalSelfAttention, n_kv_heads: int
+    ) -> None:
+        kv_dim = n_kv_heads * D_HEAD
+        shapes = {name: tuple(p.shape) for name, p in attn.named_parameters()}
+        assert shapes == {
+            "w_q.weight": (D_MODEL, D_MODEL),
+            "w_k.weight": (kv_dim, D_MODEL),
+            "w_v.weight": (kv_dim, D_MODEL),
+            "w_o.weight": (D_MODEL, D_MODEL),
+        }
 
-    def test_matches_the_reference(self, attn: CausalSelfAttention, x: Tensor) -> None:
-        def heads(t: Tensor) -> Tensor:
-            return t.view(BATCH, SEQ, N_HEADS, D_HEAD).transpose(1, 2)
+    def test_defaults_to_one_kv_head_per_query_head(self) -> None:
+        attn = CausalSelfAttention(D_MODEL, N_HEADS, RoPE())
+        assert attn.w_k.weight.shape == attn.w_v.weight.shape == (D_MODEL, D_MODEL)
+
+    def test_matches_the_reference(
+        self, attn: CausalSelfAttention, x: Tensor, n_kv_heads: int
+    ) -> None:
+        def heads(t: Tensor, n: int) -> Tensor:
+            return t.view(BATCH, SEQ, n, D_HEAD).transpose(1, 2)
 
         positions = torch.arange(SEQ)
-        q = attn.rope(heads(attn.w_q(x)), positions)
-        k = attn.rope(heads(attn.w_k(x)), positions)
-        v = heads(attn.w_v(x))
+        q = attn.rope(heads(attn.w_q(x), N_HEADS), positions)
+        k = attn.rope(heads(attn.w_k(x), n_kv_heads), positions)
+        v = heads(attn.w_v(x), n_kv_heads)
         expected = attn.w_o(reference_attention(q, k, v).transpose(1, 2).flatten(-2))
         torch.testing.assert_close(attn(x), expected)
 
