@@ -18,6 +18,7 @@ class RoPE(nn.Module):
 
     def forward(self, x: Tensor, input_pos: Tensor | None = None) -> Tensor:
         """Apply the RoPE embedding to the input tensor (typically Q or K).
+        It pairs consecutive dimensions as (i, i+1), not head halves (i, i+d_head/2)
         Args:
             x (Tensor): The input tensor with shape (batch_size, n_heads, seq_len, d_head)
             input_pos (Tensor, optional): The position of each element in the sequence
@@ -37,8 +38,7 @@ class RoPE(nn.Module):
         """Pre compute the rotation angles for all positions and frequencies."""
         exponents = torch.arange(0, d_head, step=2, device=positions.device).float() / d_head
         freqs = self.base ** (-exponents)
-        angles = (
-            positions[..., None] * freqs
-        )  # [seq_len, d_head/2] or [batch_size, seq_len, d_head/2]
+        # Angles can have shape(seq_len, d_head/2) or (batch_size, seq_len, d_head/2)
+        angles = positions[..., None] * freqs
         freq_cis = torch.polar(torch.ones_like(angles), angles)  # exp(i·angle)
         return freq_cis
