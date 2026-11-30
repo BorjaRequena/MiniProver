@@ -17,6 +17,8 @@ class ModelConfig:
     norm_eps: float = 1e-5
     ffn_multiple_of: int = 64
     rope_base: float = 10000.0
+    tie_embeddings: bool = True  # lm_head reuses the embedding matrix
+    init_std: float = 0.02
 
     def __post_init__(self) -> None:
         if self.d_model % self.n_heads:
