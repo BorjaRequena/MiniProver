@@ -18,7 +18,9 @@ class RoPE(nn.Module):
 
     def forward(self, x: Tensor, input_pos: Tensor | None = None) -> Tensor:
         """Apply the RoPE embedding to the input tensor (typically Q or K).
-        It pairs consecutive dimensions as (i, i+1), not head halves (i, i+d_head/2)
+
+        It pairs consecutive dimensions as (i, i+1), not head halves (i, i+d_head/2).
+
         Args:
             x (Tensor): The input tensor with shape (batch_size, n_heads, seq_len, d_head)
             input_pos (Tensor, optional): The position of each element in the sequence

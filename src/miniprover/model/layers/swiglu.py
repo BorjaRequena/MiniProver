@@ -17,6 +17,7 @@ class SwiGLU(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         """Apply the SwiGLU layer to the input tensor.
+
         Args:
             x (Tensor): The input tensor with shape (batch_size, seq_len, d_model)
         Returns:
