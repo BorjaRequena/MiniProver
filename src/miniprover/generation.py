@@ -43,6 +43,8 @@ def sample_next(
 
     logits = logits.float() / temperature
 
+    # We can optimize this by sorting and cutting the size of the tensor with top_k and top_p
+    # to prevent computing the softmax over the full vocabulary
     if top_k is not None:
         top_k = min(top_k, logits.size(-1))  # cap at vocab size
         top_k_values = torch.topk(logits, k=top_k, dim=-1).values[..., -1:]
@@ -52,8 +54,8 @@ def sample_next(
         probs = torch.softmax(logits, dim=-1)
         sorted_probs, sorted_indices = torch.sort(probs, dim=-1, descending=True)
         cumulative_probs = sorted_probs.cumsum(dim=-1)
-        mass_before_token = cumulative_probs - sorted_probs
-        mask = mass_before_token < top_p  # Keep the tokens whose mass before is still < top_p
+        mass_before = cumulative_probs - sorted_probs
+        mask = mass_before < top_p  # Keep the tokens whose mass before is still < top_p
         sorted_probs_masked = sorted_probs.masked_fill(~mask, 0)
 
         sorted_token_ids = torch.multinomial(
