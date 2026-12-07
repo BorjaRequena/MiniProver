@@ -38,6 +38,10 @@ def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
         torch.ones(q_len, kv_len, device=q.device, dtype=torch.bool), diagonal=diagonal
     )
 
+    # `repeat_interleave` generates a copy of the tensor. We can optimize this by using
+    # an appropriate view to broadcast the k and v over the q:
+    # Reshape k & v: (batch_size, n_kv_heads, kv_len, d_head) -> (batch_size, n_kv_heads, 1, kv_len, d_head)
+    # Reshape q: (batch_size, n_heads, q_len, d_head) -> (batch_size, n_kv_heads, heads_per_kv_head, q_len, d_head)
     k = torch.repeat_interleave(k, heads_per_kv_head, dim=1)
     v = torch.repeat_interleave(v, heads_per_kv_head, dim=1)
     scores = q @ k.transpose(-1, -2) * scale
