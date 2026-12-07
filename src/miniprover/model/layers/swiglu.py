@@ -16,5 +16,11 @@ class SwiGLU(nn.Module):
         self.w_down = nn.Linear(hidden_dim, d_model, bias=False)
 
     def forward(self, x: Tensor) -> Tensor:
+        """Apply the SwiGLU layer to the input tensor.
+        Args:
+            x (Tensor): The input tensor with shape (batch_size, seq_len, d_model)
+        Returns:
+            Tensor: The output tensor with shape (batch_size, seq_len, d_model)
+        """
         gate = F.silu(self.w_gate(x))
         return self.w_down(gate * self.w_up(x))
