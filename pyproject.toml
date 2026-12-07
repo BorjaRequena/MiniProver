@@ -15,6 +15,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "ipykernel>=7.4.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
     "ty==0.0.107",
@@ -42,6 +43,7 @@ select = [
     "PERF", # perflint
     "PL",   # pylint
     "RUF",  # ruff-specific rules
+    "D300", # docstrings use triple double quotes
 ]
 ignore = [
     "E501",    # line length is left to the formatter
