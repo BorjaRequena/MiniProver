@@ -51,7 +51,7 @@ def sample_next(
         logits = logits.masked_fill(logits < top_k_values, float("-inf"))
 
     if top_p is not None:
-        probs = torch.softmax(logits, dim=-1)
+        probs = logits.softmax(dim=-1)
         sorted_probs, sorted_indices = torch.sort(probs, dim=-1, descending=True)
         cumulative_probs = sorted_probs.cumsum(dim=-1)
         mass_before = cumulative_probs - sorted_probs
@@ -64,7 +64,7 @@ def sample_next(
         next_token_id = sorted_indices.gather(dim=-1, index=sorted_token_ids)
         return next_token_id.squeeze(-1)
 
-    probs = torch.softmax(logits, dim=-1)
+    probs = logits.softmax(dim=-1)
     next_token_id = torch.multinomial(probs, num_samples=1, generator=generator)
     return next_token_id.squeeze(-1)
 
