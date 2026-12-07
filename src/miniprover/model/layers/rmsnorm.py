@@ -17,6 +17,12 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(d_model))
 
     def forward(self, x: Tensor) -> Tensor:
+        """Apply the RMSNorm layer to the input tensor.
+        Args:
+            x (Tensor): The input tensor with shape (batch_size, seq_len, d_model)
+        Returns:
+            Tensor: The output tensor with shape (batch_size, seq_len, d_model)
+        """
         xf = x.float()  # upcast for sensitive compute
         norm = torch.sqrt(self.eps + torch.mean(xf**2, dim=-1, keepdim=True))
         return (xf * self.weight / norm).to(x.dtype)
