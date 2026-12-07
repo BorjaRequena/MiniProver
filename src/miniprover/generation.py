@@ -14,6 +14,7 @@ def sample_next(
     *,
     temperature: float = 1.0,
     top_k: int | None = None,
+    top_p: float | None = None,
     generator: torch.Generator | None = None,
 ) -> Tensor:
     """Sample the next token of each sequence from the logits of its last position.
@@ -22,6 +23,8 @@ def sample_next(
         logits (Tensor): The logits of the last position with shape (batch_size, vocab_size)
         temperature (float): Divides the logits before the softmax. 0 means greedy (argmax)
         top_k (int, optional): If given, sample only among the top_k largest logits
+        top_p (float, optional): If given, sample among the smallest set of most likely tokens
+            whose cumulative probability reaches top_p
         generator (torch.Generator, optional): Random number generator, for reproducible sampling
     Returns:
         Tensor: The next token ids with shape (batch_size,)
@@ -32,16 +35,34 @@ def sample_next(
         raise ValueError("Temperature must be equal or greater than 0")
     if top_k is not None and top_k < 1:
         raise ValueError("top_k must be equal or greater than 1")
+    if top_p is not None and not 0 < top_p <= 1:
+        raise ValueError("top_p must be in the range (0, 1]")
 
     if temperature == 0:
         return torch.argmax(logits, dim=-1)
+
+    logits = logits.float() / temperature
 
     if top_k is not None:
         top_k = min(top_k, logits.size(-1))  # cap at vocab size
         top_k_values = torch.topk(logits, k=top_k, dim=-1).values[..., -1:]
         logits = logits.masked_fill(logits < top_k_values, float("-inf"))
 
-    probs = torch.softmax(logits.float() / temperature, dim=-1)
+    if top_p is not None:
+        probs = torch.softmax(logits, dim=-1)
+        sorted_probs, sorted_indices = torch.sort(probs, dim=-1, descending=True)
+        cumulative_probs = sorted_probs.cumsum(dim=-1)
+        mass_before_token = cumulative_probs - sorted_probs
+        mask = mass_before_token < top_p  # Keep the tokens whose mass before is still < top_p
+        sorted_probs_masked = sorted_probs.masked_fill(~mask, 0)
+
+        sorted_token_ids = torch.multinomial(
+            sorted_probs_masked, num_samples=1, generator=generator
+        )
+        next_token_id = sorted_indices.gather(dim=-1, index=sorted_token_ids)
+        return next_token_id.squeeze(-1)
+
+    probs = torch.softmax(logits, dim=-1)
     next_token_id = torch.multinomial(probs, num_samples=1, generator=generator)
     return next_token_id.squeeze(-1)
 
@@ -54,6 +75,7 @@ def generate(
     *,
     temperature: float = 1.0,
     top_k: int | None = None,
+    top_p: float | None = None,
     eos_id: int | None = None,
     generator: torch.Generator | None = None,
 ) -> Tensor:
@@ -70,6 +92,7 @@ def generate(
         max_new_tokens (int): The maximum number of tokens to generate per sequence
         temperature (float): Sampling temperature, see `sample_next`. 0 means greedy
         top_k (int, optional): Sample only among the top_k largest logits, see `sample_next`
+        top_p (float, optional): Sample only among the cumulative top_p largest logits, see `sample_next`
         eos_id (int, optional): The end-of-sequence token id. If None, never stop early
         generator (torch.Generator, optional): Random number generator, for reproducible sampling
     Returns:
@@ -94,7 +117,7 @@ def generate(
     for _ in range(max_new_tokens):
         logits = model(model_input, kv_caches=kv_caches)
         next_token_ids = sample_next(
-            logits[:, -1], temperature=temperature, top_k=top_k, generator=generator
+            logits[:, -1], temperature=temperature, top_k=top_k, top_p=top_p, generator=generator
         )
 
         if eos_id is not None:
