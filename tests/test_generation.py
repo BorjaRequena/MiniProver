@@ -97,6 +97,11 @@ class TestLeftPad:
         assert pad_lengths.tolist() == [0, 1, 2]
         assert ids.dtype == pad_lengths.dtype == torch.long
 
+    @pytest.mark.parametrize("prompts", [[], [[1, 2], []]], ids=["no-prompts", "empty-prompt"])
+    def test_rejects_missing_tokens(self, prompts: list[list[int]]) -> None:
+        with pytest.raises(ValueError, match="prompt"):
+            left_pad(prompts, pad_id=0)
+
 
 class TestBatchedPrompts:
     PROMPTS = ([3, 14, 15, 9, 2], [6, 5], [35, 8, 9, 7])
@@ -114,6 +119,14 @@ class TestBatchedPrompts:
         for row, (p, n_pad) in enumerate(zip(self.PROMPTS, pad_lengths.tolist(), strict=True)):
             alone = generate(model, torch.tensor([p]), NEW, temperature=0)
             assert torch.equal(out[row, n_pad:], alone[0]), f"row {row}"
+
+    @pytest.mark.parametrize(
+        "pad_lengths", [[0, 5, 1], [0, -1, 1], [0, 1]], ids=["all-pad-row", "negative", "shape"]
+    )
+    def test_rejects_invalid_pad_lengths(self, model: Transformer, pad_lengths: list[int]) -> None:
+        ids, _ = left_pad(self.PROMPTS, pad_id=0)
+        with pytest.raises(ValueError, match="pad_lengths"):
+            generate(model, ids, NEW, pad_lengths=torch.tensor(pad_lengths))
 
     def test_pad_id_does_not_matter(self, model: Transformer) -> None:
         ids, pad_lengths = left_pad(self.PROMPTS, pad_id=0)

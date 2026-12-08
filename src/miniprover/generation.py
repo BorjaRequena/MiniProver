@@ -87,26 +87,28 @@ def generate(
     """Generate tokens autoregressively: prefill the prompt into the KV caches, then
     decode one token per step.
 
-    All prompts in the batch must have the same length (no padding yet). After a
-    sequence emits eos_id it keeps emitting eos_id; generation stops early once
+    The prompts in the batch are assumed to be left-padded. After a
+    sequence emits eos_id it keeps emitting eos_id. The generation stops early once
     every sequence has finished.
 
     Args:
         model (Transformer): The model to sample from
         prompt (Tensor): The prompt token ids with shape (batch_size, prompt_len)
         max_new_tokens (int): The maximum number of tokens to generate per sequence
-        pad_lengths (Tensor, optional): The number of padding tokens for each sequence
-            with shape (batch_size,)
+        pad_lengths (Tensor, optional): The number of left padding tokens of each prompt
+            with shape (batch_size,), e.g. from `left_pad`. Pad tokens are hidden from
+            attention but still occupy the KV cache, so they count towards max_seq_len
         temperature (float): Sampling temperature, see `sample_next`. 0 means greedy
         top_k (int, optional): Sample only among the top_k largest logits, see `sample_next`
         top_p (float, optional): Sample only among the cumulative top_p largest logits, see `sample_next`
         eos_id (int, optional): The end-of-sequence token id. If None, never stop early
         generator (torch.Generator, optional): Random number generator, for reproducible sampling
     Returns:
-        Tensor: The prompt followed by the generated tokens, with shape
-            (batch_size, prompt_len + n), where n <= max_new_tokens
+        Tensor: The prompt (pad tokens included) followed by the generated tokens, with
+            shape (batch_size, prompt_len + n), where n <= max_new_tokens
     Raises:
-        ValueError: If prompt_len + max_new_tokens exceeds the model's max_seq_len
+        ValueError: If prompt_len + max_new_tokens exceeds the model's max_seq_len, or if
+            pad_lengths does not have shape (batch_size,) or leaves a row without real tokens
     """
     batch_size, prompt_len = prompt.shape
     if prompt_len + max_new_tokens > model.config.max_seq_len:
@@ -114,6 +116,16 @@ def generate(
             "The total number of tokens exceeds the model's context window: "
             f"prompt length {prompt_len} + max_new_tokens {max_new_tokens} > max_seq_len {model.config.max_seq_len})"
         )
+
+    if pad_lengths is not None:
+        if pad_lengths.shape != (batch_size,):
+            raise ValueError(f"pad_lengths must have shape (batch_size,), got {pad_lengths.shape}.")
+        if (pad_lengths < 0).any() or (pad_lengths >= prompt_len).any():
+            raise ValueError(
+                f"pad_lengths must be in the range [0, {prompt_len}) so that every row has "
+                f"at least one real token, got {pad_lengths.tolist()}."
+            )
+        pad_lengths = pad_lengths.to(prompt.device)
 
     params = next(model.parameters())
     kv_caches = model.new_kv_caches(batch_size, dtype=params.dtype, device=params.device)
@@ -149,12 +161,23 @@ def left_pad(prompts: Sequence[Sequence[int]], pad_id: int) -> tuple[Tensor, Ten
     Returns:
         tuple[Tensor, Tensor]: The padded prompts (batch_size, max_length) and the number
             of padding tokens for each prompt (batch_size,)
+    Raises:
+        ValueError: If there are no prompts or any prompt is empty
     """
+    if not prompts:
+        raise ValueError("left_pad needs at least one prompt")
+
     prompt_lengths = torch.tensor([len(prompt) for prompt in prompts], dtype=torch.long)
+    if (prompt_lengths == 0).any():
+        raise ValueError("every prompt must have at least one token")
+
     max_length = prompt_lengths.max()
     pad_lengths = max_length - prompt_lengths
     padded_prompts = torch.tensor(
-        [[pad_id] * pad + list(prompt) for prompt, pad in zip(prompts, pad_lengths, strict=True)],
+        [
+            [pad_id] * pad + list(prompt)
+            for prompt, pad in zip(prompts, pad_lengths.tolist(), strict=True)
+        ],
         dtype=torch.long,
     )
     return padded_prompts, pad_lengths

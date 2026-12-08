@@ -64,19 +64,20 @@ class CausalSelfAttention(nn.Module):
             k, v = kv_cache.update(k, v)
 
         q_len, k_len = q.shape[2], k.shape[2]
-        if attn_mask is None and q_len != k_len:
-            # Several new tokens on top of a non-empty cache
-            # When q_len == k_len, we use the SDPA causal mask for fast FlashAttention kernels
-            attn_mask = padded_causal_mask(k_len - q_len, k_len, device=q.device)
-
-        if attn_mask is None and q_len == 1:
+        if attn_mask is not None:
+            # Custom attention mask, we just pass it forward
+            values = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=True)
+        elif q_len == 1:
             # Single decoding step with one new token
             # We don't use mask since it can see all the previous tokens for a fast SDPA kernel
             values = F.scaled_dot_product_attention(q, k, v, enable_gqa=True)
+        elif q_len == k_len:
+            # Square attention matrix, we use the causal mask for fast FlashAttention kernels
+            values = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
         else:
-            values = F.scaled_dot_product_attention(
-                q, k, v, is_causal=attn_mask is None, enable_gqa=True, attn_mask=attn_mask
-            )
+            # Several new tokens on top of a non-empty cache: bottom-right aligned mask
+            attn_mask = padded_causal_mask(k_len - q_len, k_len, device=q.device)
+            values = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=True)
 
         values = values.transpose(1, 2).flatten(-2)
         return self.w_o(values)
@@ -92,7 +93,7 @@ def padded_causal_mask(
 
     Args:
         start (int): The position of the first new input token
-        end (int): The position of the last new input token
+        end (int): The position of the last new input token + 1 (length of the sequence)
         pad_lengths (Tensor, optional): The number of left padding tokens for each sequence
             with shape (batch_size,)
         device (torch.device): The device to create the mask on
