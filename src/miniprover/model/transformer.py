@@ -28,7 +28,16 @@ class TransformerBlock(nn.Module):
     def forward(
         self, x: Tensor, positions: Tensor | None = None, kv_cache: KVCache | None = None
     ) -> Tensor:
-        """(batch, seq, d_model) -> (batch, seq, d_model)."""
+        """Apply one pre-norm block: attention, then the MLP, each added to the residual stream.
+
+        Args:
+            x (Tensor): The residual stream with shape (batch_size, seq_len, d_model)
+            positions (Tensor, optional): The position of each element in the sequence
+                with shape (batch_size, seq_len) or (seq_len,)
+            kv_cache (KVCache, optional): This block's key-value cache from previous steps
+        Returns:
+            Tensor: The updated residual stream with shape (batch_size, seq_len, d_model)
+        """
         x = x + self.attn(self.attn_norm(x), positions, kv_cache)
         x = x + self.mlp(self.mlp_norm(x))
         return x
@@ -75,10 +84,18 @@ class Transformer(nn.Module):
         ]
 
     def forward(self, tokens: Tensor, kv_caches: list[KVCache] | None = None) -> Tensor:
-        """(batch, seq) token ids -> (batch, seq, vocab_size) logits.
+        """Map token ids to next-token logits.
 
-        With kv_caches (one per block), `tokens` are only the new tokens and their
-        positions continue after what the caches already hold.
+        With kv_caches, `tokens` are only the new tokens and their positions
+        continue after what the caches already hold.
+
+        Args:
+            tokens (Tensor): The token ids with shape (batch_size, seq_len)
+            kv_caches (list[KVCache], optional): One cache per block, filled in place
+        Returns:
+            Tensor: The logits with shape (batch_size, seq_len, vocab_size)
+        Raises:
+            ValueError: If the cached plus new tokens exceed max_seq_len
         """
         start = 0 if kv_caches is None else kv_caches[0].length
         end = start + tokens.shape[1]
