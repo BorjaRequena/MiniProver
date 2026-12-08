@@ -6,7 +6,7 @@ from typing import Any
 
 from torch import nn
 
-MIN_PARAM_NDIM = 2
+MIN_DECAY_NDIM = 2
 
 
 def param_groups(model: nn.Module, weight_decay: float) -> list[dict[str, Any]]:
@@ -26,14 +26,14 @@ def param_groups(model: nn.Module, weight_decay: float) -> list[dict[str, Any]]:
     """
     decayed_params = []
     non_decayed_params = []
-    for params in model.parameters():
-        if not params.requires_grad:
+    for param in model.parameters():
+        if not param.requires_grad:
             continue
 
-        if params.ndim >= MIN_PARAM_NDIM:
-            decayed_params.append(params)
+        if param.ndim >= MIN_DECAY_NDIM:
+            decayed_params.append(param)
         else:
-            non_decayed_params.append(params)
+            non_decayed_params.append(param)
 
     return [
         {"params": decayed_params, "weight_decay": weight_decay},
