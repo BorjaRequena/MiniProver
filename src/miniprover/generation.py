@@ -3,6 +3,8 @@ one token per step. Works on token ids only; tokenizer and chat template live el
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import torch
 from torch import Tensor
 
@@ -75,6 +77,7 @@ def generate(
     prompt: Tensor,
     max_new_tokens: int,
     *,
+    pad_lengths: Tensor | None = None,
     temperature: float = 1.0,
     top_k: int | None = None,
     top_p: float | None = None,
@@ -92,6 +95,8 @@ def generate(
         model (Transformer): The model to sample from
         prompt (Tensor): The prompt token ids with shape (batch_size, prompt_len)
         max_new_tokens (int): The maximum number of tokens to generate per sequence
+        pad_lengths (Tensor, optional): The number of padding tokens for each sequence
+            with shape (batch_size,)
         temperature (float): Sampling temperature, see `sample_next`. 0 means greedy
         top_k (int, optional): Sample only among the top_k largest logits, see `sample_next`
         top_p (float, optional): Sample only among the cumulative top_p largest logits, see `sample_next`
@@ -117,7 +122,7 @@ def generate(
     done = torch.zeros(batch_size, dtype=torch.bool, device=params.device)
     tokens: list[Tensor] = []
     for _ in range(max_new_tokens):
-        logits = model(model_input, kv_caches=kv_caches)
+        logits = model(model_input, kv_caches=kv_caches, pad_lengths=pad_lengths)
         next_token_ids = sample_next(
             logits[:, -1], temperature=temperature, top_k=top_k, top_p=top_p, generator=generator
         )
@@ -132,3 +137,24 @@ def generate(
             break
 
     return torch.cat([prompt, *tokens], dim=1)
+
+
+def left_pad(prompts: Sequence[Sequence[int]], pad_id: int) -> tuple[Tensor, Tensor]:
+    """Left pad a list of prompts with the `pad_id`. Returns a rectangular tensor with
+    the padded prompts and the number of padding tokens for each prompt.
+
+    Args:
+        prompts (Sequence[Sequence[int]]): The prompts to pad
+        pad_id (int): The padding token id
+    Returns:
+        tuple[Tensor, Tensor]: The padded prompts (batch_size, max_length) and the number
+            of padding tokens for each prompt (batch_size,)
+    """
+    prompt_lengths = torch.tensor([len(prompt) for prompt in prompts], dtype=torch.long)
+    max_length = prompt_lengths.max()
+    pad_lengths = max_length - prompt_lengths
+    padded_prompts = torch.tensor(
+        [[pad_id] * pad + list(prompt) for prompt, pad in zip(prompts, pad_lengths, strict=True)],
+        dtype=torch.long,
+    )
+    return padded_prompts, pad_lengths

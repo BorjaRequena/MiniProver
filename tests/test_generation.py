@@ -1,13 +1,15 @@
 """Generation: cached decoding agrees with recomputing the full sequence, sampling
-respects temperature and top-k, EOS handling, and the length limit."""
+respects temperature, top-k and top-p, EOS handling, the length limit, and
+left-padded batches of prompts with different lengths."""
 
+import dataclasses
 from typing import Any
 
 import pytest
 import torch
 from torch import Tensor
 
-from miniprover.generation import generate, sample_next
+from miniprover.generation import generate, left_pad, sample_next
 from miniprover.model import ModelConfig, Transformer
 
 VOCAB, BATCH, PROMPT_LEN, NEW = 50, 2, 5, 8
@@ -86,6 +88,39 @@ class TestGenerate:
     def test_rejects_generating_past_max_seq_len(self, model: Transformer, prompt: Tensor) -> None:
         with pytest.raises(ValueError, match="max_seq_len"):
             generate(model, prompt, CONFIG.max_seq_len - PROMPT_LEN + 1)
+
+
+class TestLeftPad:
+    def test_pads_on_the_left_to_the_longest_prompt(self) -> None:
+        ids, pad_lengths = left_pad([[1, 2, 3], [4, 5], [6]], pad_id=0)
+        assert ids.tolist() == [[1, 2, 3], [0, 4, 5], [0, 0, 6]]
+        assert pad_lengths.tolist() == [0, 1, 2]
+        assert ids.dtype == pad_lengths.dtype == torch.long
+
+
+class TestBatchedPrompts:
+    PROMPTS = ([3, 14, 15, 9, 2], [6, 5], [35, 8, 9, 7])
+
+    @pytest.fixture
+    def model(self) -> Transformer:
+        """Large init weights: at std 0.02 a tiny model barely reads its context, so
+        attending to pad tokens would not change its greedy tokens."""
+        torch.manual_seed(SEED)
+        return Transformer(dataclasses.replace(CONFIG, init_std=1.0))
+
+    def test_each_row_matches_generating_its_prompt_alone(self, model: Transformer) -> None:
+        ids, pad_lengths = left_pad(self.PROMPTS, pad_id=0)
+        out = generate(model, ids, NEW, pad_lengths=pad_lengths, temperature=0)
+        for row, (p, n_pad) in enumerate(zip(self.PROMPTS, pad_lengths.tolist(), strict=True)):
+            alone = generate(model, torch.tensor([p]), NEW, temperature=0)
+            assert torch.equal(out[row, n_pad:], alone[0]), f"row {row}"
+
+    def test_pad_id_does_not_matter(self, model: Transformer) -> None:
+        ids, pad_lengths = left_pad(self.PROMPTS, pad_id=0)
+        other, _ = left_pad(self.PROMPTS, pad_id=VOCAB - 1)
+        a = generate(model, ids, NEW, pad_lengths=pad_lengths, temperature=0)
+        b = generate(model, other, NEW, pad_lengths=pad_lengths, temperature=0)
+        assert torch.equal(a[:, -NEW:], b[:, -NEW:])
 
 
 class TestSampleNext:

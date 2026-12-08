@@ -83,7 +83,7 @@ class CausalSelfAttention(nn.Module):
 
 
 def padded_causal_mask(
-    start: int, end: int, pad_lengths: Tensor | None, *, device: torch.device
+    start: int, end: int, pad_lengths: Tensor | None = None, *, device: torch.device
 ) -> Tensor:
     """Create a causal attention mask with queries that go from positions [start, end) and
     keys that go from positions [0, end), thus generating a bottom-right aligned mask.
