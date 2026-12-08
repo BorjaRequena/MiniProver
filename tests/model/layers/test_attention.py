@@ -14,13 +14,16 @@ D_HEAD = D_MODEL // N_HEADS
 SEED = 0
 
 
-def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
+def reference_attention(q: Tensor, k: Tensor, v: Tensor, mask: Tensor | None = None) -> Tensor:
     """Causal attention written out: scores, mask, softmax, weighted sum.
 
     Args:
         q (Tensor): queries with shape (batch_size, n_heads, q_len, d_head)
         k (Tensor): keys with shape (batch_size, n_kv_heads, kv_len, d_head), q_len <= kv_len
         v (Tensor): values with shape (batch_size, n_kv_heads, kv_len, d_head)
+        mask (Tensor, optional): boolean, True = may attend, broadcastable to
+            (batch_size, n_heads, q_len, kv_len). Replaces the causal mask. A query
+            with no allowed key gets NaN (softmax of all -inf), as written out by hand.
     Returns:
         Tensor: shape (batch_size, n_heads, q_len, d_head), in the dtype of q.
 
@@ -37,6 +40,8 @@ def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
     causal_mask = torch.tril(
         torch.ones(q_len, kv_len, device=q.device, dtype=torch.bool), diagonal=diagonal
     )
+    if mask is not None:
+        causal_mask = mask
 
     # `repeat_interleave` generates a copy of the tensor. We can optimize this by using
     # an appropriate view to broadcast the k and v over the q:
@@ -52,6 +57,14 @@ def reference_attention(q: Tensor, k: Tensor, v: Tensor) -> Tensor:
 
 def generator() -> torch.Generator:
     return torch.Generator().manual_seed(SEED)
+
+
+def padded_causal_mask(pad_lengths: Tensor) -> Tensor:
+    """(batch,) left-pad lengths -> (batch, 1, SEQ, SEQ) causal mask that also hides pad keys."""
+    pos = torch.arange(SEQ)
+    causal = pos[None, :] <= pos[:, None]
+    real_key = pos[None, :] >= pad_lengths[:, None]
+    return (causal[None] & real_key[:, None, :])[:, None]
 
 
 @pytest.fixture(params=[1, 2, N_HEADS], ids=["mqa", "gqa", "mha"])
@@ -165,6 +178,32 @@ class TestModule:
         out, out_changed = attn(x), attn(changed)
         torch.testing.assert_close(out_changed[:, : t + 1], out[:, : t + 1])
         assert not torch.allclose(out_changed[:, t + 1 :], out[:, t + 1 :])
+
+    def test_attn_mask_matches_the_reference_with_that_mask(
+        self, attn: CausalSelfAttention, x: Tensor, n_kv_heads: int
+    ) -> None:
+        # row 1 is left-padded by 3: its first 3 keys are hidden from every query
+        def heads(t: Tensor, n: int) -> Tensor:
+            return t.view(BATCH, SEQ, n, D_HEAD).transpose(1, 2)
+
+        mask = padded_causal_mask(torch.tensor([0, 3]))
+        positions = torch.arange(SEQ)
+        q = attn.rope(heads(attn.w_q(x), N_HEADS), positions)
+        k = attn.rope(heads(attn.w_k(x), n_kv_heads), positions)
+        v = heads(attn.w_v(x), n_kv_heads)
+        expected = attn.w_o(reference_attention(q, k, v, mask).transpose(1, 2).flatten(-2))
+        out = attn(x, positions, attn_mask=mask)
+        torch.testing.assert_close(out[0], expected[0])
+        torch.testing.assert_close(out[1, 3:], expected[1, 3:])  # rows with at least one key
+
+    def test_masked_keys_do_not_affect_the_output(
+        self, attn: CausalSelfAttention, x: Tensor
+    ) -> None:
+        mask = padded_causal_mask(torch.tensor([2, 2]))
+        changed = x.clone()
+        changed[:, :2] = torch.randn(BATCH, 2, D_MODEL, generator=generator())
+        out, out_changed = attn(x, attn_mask=mask), attn(changed, attn_mask=mask)
+        torch.testing.assert_close(out_changed[:, 2:], out[:, 2:])
 
     @pytest.mark.parametrize("shift", [1, 37])
     def test_shifting_every_position_does_not_change_the_output(

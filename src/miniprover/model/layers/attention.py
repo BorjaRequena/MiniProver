@@ -27,7 +27,11 @@ class CausalSelfAttention(nn.Module):
         self.w_o = nn.Linear(d_model, d_model, bias=False)
 
     def forward(
-        self, x: Tensor, positions: Tensor | None = None, kv_cache: KVCache | None = None
+        self,
+        x: Tensor,
+        positions: Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Apply the causal self-attention mechanism.
 
@@ -36,6 +40,7 @@ class CausalSelfAttention(nn.Module):
             positions (Tensor, optional): The position of each element in the sequence
                 with shape (batch_size, seq_len) or (seq_len,)
             kv_cache (KVCache, optional): The key-value cache from previous steps
+            attn_mask (Tensor, optional): The attention mask with shape (batch_size, 1, q_len, kv_len)
         Returns:
             Tensor: The output tensor with shape (batch_size, seq_len, d_model)
         """
@@ -59,19 +64,52 @@ class CausalSelfAttention(nn.Module):
             k, v = kv_cache.update(k, v)
 
         q_len, k_len = q.shape[2], k.shape[2]
-        if q_len == k_len:
-            # Same length of keys and queries: either no cache or cache is empty
-            values = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
-        elif q_len == 1:
-            # One new token: it is the last position, so it sees every key.
-            # No mask for fast FlashAttention SDPA kernels
+        if attn_mask is None and q_len != k_len:
+            # Several new tokens on top of a non-empty cache
+            # When q_len == k_len, we use the SDPA causal mask for fast FlashAttention kernels
+            attn_mask = padded_causal_mask(k_len - q_len, k_len, device=q.device)
+
+        if attn_mask is None and q_len == 1:
+            # Single decoding step with one new token
+            # We don't use mask since it can see all the previous tokens for a fast SDPA kernel
             values = F.scaled_dot_product_attention(q, k, v, enable_gqa=True)
         else:
-            # Several new tokens on top of a non-empty cache: bottom-right aligned mask
-            mask = torch.tril(
-                torch.ones(q_len, k_len, device=q.device, dtype=torch.bool), diagonal=k_len - q_len
+            values = F.scaled_dot_product_attention(
+                q, k, v, is_causal=attn_mask is None, enable_gqa=True, attn_mask=attn_mask
             )
-            values = F.scaled_dot_product_attention(q, k, v, enable_gqa=True, attn_mask=mask)
 
         values = values.transpose(1, 2).flatten(-2)
         return self.w_o(values)
+
+
+def padded_causal_mask(
+    start: int, end: int, pad_lengths: Tensor | None, *, device: torch.device
+) -> Tensor:
+    """Create a causal attention mask with queries that go from positions [start, end) and
+    keys that go from positions [0, end), thus generating a bottom-right aligned mask.
+
+    The padding is assumed to be on the left of the sequence.
+
+    Args:
+        start (int): The position of the first new input token
+        end (int): The position of the last new input token
+        pad_lengths (Tensor, optional): The number of left padding tokens for each sequence
+            with shape (batch_size,)
+        device (torch.device): The device to create the mask on
+    Returns:
+        Tensor: The boolean attention mask broadcastable to (batch_size, n_heads, q_len, kv_len)
+            with shape (end-start, end) or (batch_size, 1, end-start, end), with
+            q_len = end-start and kv_len = end
+    """
+    query_idx = torch.arange(start, end, device=device)
+    key_idx = torch.arange(end, device=device)
+
+    causal_mask = key_idx[None, :] <= query_idx[:, None]  # (q_len, kv_len)
+
+    if pad_lengths is None:
+        return causal_mask
+
+    padding_mask = key_idx[None, :] >= pad_lengths[:, None]  # (batch_size, kv_len)
+
+    padded_causal_mask = causal_mask.unsqueeze(0) & padding_mask.unsqueeze(-2)
+    return padded_causal_mask.unsqueeze(1)

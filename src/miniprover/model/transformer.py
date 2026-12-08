@@ -12,7 +12,7 @@ import torch
 from torch import Tensor, nn
 
 from .config import ModelConfig
-from .layers import CausalSelfAttention, KVCache, RMSNorm, RoPE, SwiGLU
+from .layers import CausalSelfAttention, KVCache, RMSNorm, RoPE, SwiGLU, padded_causal_mask
 
 
 class TransformerBlock(nn.Module):
@@ -26,7 +26,11 @@ class TransformerBlock(nn.Module):
         self.mlp = SwiGLU(config.d_model, config.ffn_hidden_dim)
 
     def forward(
-        self, x: Tensor, positions: Tensor | None = None, kv_cache: KVCache | None = None
+        self,
+        x: Tensor,
+        positions: Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        attn_mask: Tensor | None = None,
     ) -> Tensor:
         """Apply one pre-norm block: attention, then the MLP, each added to the residual stream.
 
@@ -35,10 +39,11 @@ class TransformerBlock(nn.Module):
             positions (Tensor, optional): The position of each element in the sequence
                 with shape (batch_size, seq_len) or (seq_len,)
             kv_cache (KVCache, optional): This block's key-value cache from previous steps
+            attn_mask (Tensor, optional): The attention mask with shape (batch_size, 1, q_len, kv_len)
         Returns:
             Tensor: The updated residual stream with shape (batch_size, seq_len, d_model)
         """
-        x = x + self.attn(self.attn_norm(x), positions, kv_cache)
+        x = x + self.attn(self.attn_norm(x), positions, kv_cache, attn_mask)
         x = x + self.mlp(self.mlp_norm(x))
         return x
 
@@ -83,7 +88,12 @@ class Transformer(nn.Module):
             for _ in range(c.n_layers)
         ]
 
-    def forward(self, tokens: Tensor, kv_caches: list[KVCache] | None = None) -> Tensor:
+    def forward(
+        self,
+        tokens: Tensor,
+        kv_caches: list[KVCache] | None = None,
+        pad_lengths: Tensor | None = None,
+    ) -> Tensor:
         """Map token ids to next-token logits.
 
         With kv_caches, `tokens` are only the new tokens and their positions
@@ -92,6 +102,8 @@ class Transformer(nn.Module):
         Args:
             tokens (Tensor): The token ids with shape (batch_size, seq_len)
             kv_caches (list[KVCache], optional): One cache per block, filled in place
+            pad_lengths (Tensor, optional): The number of left padding tokens for each sequence
+                with shape (batch_size,)
         Returns:
             Tensor: The logits with shape (batch_size, seq_len, vocab_size)
         Raises:
@@ -102,6 +114,11 @@ class Transformer(nn.Module):
         if end > self.config.max_seq_len:
             raise ValueError(f"Maximum sequence length exceeded: {end} > {self.config.max_seq_len}")
         positions = torch.arange(start, end, device=tokens.device)
+        attn_mask = (
+            None
+            if pad_lengths is None
+            else padded_causal_mask(start, end, pad_lengths, device=tokens.device)
+        )
 
         x = self.embed(tokens)
 
@@ -109,6 +126,6 @@ class Transformer(nn.Module):
             [None] * len(self.blocks) if kv_caches is None else kv_caches
         )
         for tfm_block, kv_cache in zip(self.blocks, caches, strict=True):
-            x = tfm_block(x, positions, kv_cache)
+            x = tfm_block(x, positions, kv_cache, attn_mask)
         x = self.norm(x)
         return self.lm_head(x)

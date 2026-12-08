@@ -76,6 +76,68 @@ class TestCachedDecoding:
             model(torch.zeros(1, 1, dtype=torch.long), kv_caches=caches)
 
 
+class TestLeftPadding:
+    """Row 0 is a full-length sequence, row 1 a shorter one left-padded to the same
+    length. The model is told how many pad tokens each row starts with; it never
+    needs to know the pad token id."""
+
+    SHORT = 5
+    PAD = SEQ - SHORT
+
+    @pytest.fixture
+    def padded(self, tokens: Tensor) -> Tensor:
+        out = tokens.clone()
+        out[1, : self.PAD] = 0  # any id: the model must ignore it
+        return out
+
+    @pytest.fixture
+    def pad_lengths(self) -> Tensor:
+        return torch.tensor([0, self.PAD])
+
+    def test_real_tokens_get_the_logits_they_get_without_padding(
+        self, model: Transformer, padded: Tensor, pad_lengths: Tensor
+    ) -> None:
+        logits = model(padded, pad_lengths=pad_lengths)
+        alone = [model(padded[:1]), model(padded[1:, self.PAD :])]
+        torch.testing.assert_close(logits[0], alone[0][0], atol=1e-5, rtol=1e-4)
+        torch.testing.assert_close(logits[1, self.PAD :], alone[1][0], atol=1e-5, rtol=1e-4)
+
+    def test_pad_token_ids_do_not_matter(
+        self, model: Transformer, padded: Tensor, pad_lengths: Tensor
+    ) -> None:
+        other = padded.clone()
+        other[1, : self.PAD] = torch.arange(1, self.PAD + 1)
+        a = model(padded, pad_lengths=pad_lengths)[1, self.PAD :]
+        b = model(other, pad_lengths=pad_lengths)[1, self.PAD :]
+        torch.testing.assert_close(a, b)
+
+    def test_zero_pad_lengths_match_no_padding(self, model: Transformer, tokens: Tensor) -> None:
+        torch.testing.assert_close(
+            model(tokens, pad_lengths=torch.zeros(BATCH, dtype=torch.long)), model(tokens)
+        )
+
+    @pytest.mark.parametrize("chunks", [[6, 1, 1, 1], [3, 4, 2]], ids=["decode", "chunked"])
+    def test_cached_decoding_matches_the_full_forward_pass(
+        self, model: Transformer, padded: Tensor, pad_lengths: Tensor, chunks: list[int]
+    ) -> None:
+        caches = model.new_kv_caches(BATCH, dtype=torch.float32, device=torch.device("cpu"))
+        outputs, start = [], 0
+        for size in chunks:
+            chunk = padded[:, start : start + size]
+            outputs.append(model(chunk, kv_caches=caches, pad_lengths=pad_lengths))
+            start += size
+        cached = torch.cat(outputs, dim=1)
+        assert torch.isfinite(cached).all(), "pad positions must not produce NaN either"
+        full = model(padded, pad_lengths=pad_lengths)
+        torch.testing.assert_close(cached[0], full[0])
+        torch.testing.assert_close(cached[1, self.PAD :], full[1, self.PAD :])
+
+    def test_every_logit_is_finite(
+        self, model: Transformer, padded: Tensor, pad_lengths: Tensor
+    ) -> None:
+        assert torch.isfinite(model(padded, pad_lengths=pad_lengths)).all()
+
+
 class TestParameters:
     def test_lm_head_is_tied_to_the_embedding(self, model: Transformer) -> None:
         assert model.lm_head.weight is model.embed.weight
