@@ -1,3 +1,7 @@
+"""Cross-entropy loss: the mean over trained target tokens (not over rows), computed
+in fp32 whatever the logits' dtype, with masked positions contributing neither loss
+nor gradient. Expected values come from `per_token_loss`, an fp32 oracle."""
+
 import math
 
 import pytest
@@ -7,6 +11,7 @@ import torch.nn.functional as F
 from miniprover.training.loss import cross_entropy_loss
 
 B, T, V = 3, 7, 11
+PROMPT_LEN = 4  # SFT-style rows: a prompt that is not trained on, then the completion
 
 
 def make_inputs(seed: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
@@ -25,6 +30,7 @@ def per_token_loss(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
 
 class TestWithoutMask:
     def test_uniform_logits_give_log_vocab_size(self) -> None:
+        # every token has probability 1/V, so each position costs -log(1/V) = log(V)
         loss = cross_entropy_loss(torch.zeros(B, T, V), torch.randint(0, V, (B, T)))
         assert loss.item() == pytest.approx(math.log(V))
 
@@ -74,16 +80,16 @@ class TestWithMask:
     def test_masked_positions_do_not_affect_the_loss_or_get_gradient(self) -> None:
         logits, targets = make_inputs()
         mask = torch.zeros(B, T, dtype=torch.bool)
-        mask[:, 4:] = True  # a prompt of 4 tokens, then the completion
+        mask[:, PROMPT_LEN:] = True
 
         other_targets = targets.clone()
-        other_targets[:, :4] = (targets[:, :4] + 1) % V
+        other_targets[:, :PROMPT_LEN] = (targets[:, :PROMPT_LEN] + 1) % V
         logits.requires_grad_(True)
         loss = cross_entropy_loss(logits, targets, mask)
         loss.backward()
         assert logits.grad is not None
-        assert torch.all(logits.grad[:, :4] == 0)
-        assert torch.any(logits.grad[:, 4:] != 0)
+        assert torch.all(logits.grad[:, :PROMPT_LEN] == 0)
+        assert torch.any(logits.grad[:, PROMPT_LEN:] != 0)
         torch.testing.assert_close(cross_entropy_loss(logits, other_targets, mask), loss)
 
     def test_all_ones_mask_matches_no_mask(self) -> None:
@@ -103,22 +109,24 @@ class TestWithMask:
         assert torch.all(logits.grad == 0)
 
 
-@pytest.mark.parametrize(
-    ("logits_shape", "targets_shape", "mask_shape"),
-    [
-        pytest.param((B, T, V), (B, T + 1), None, id="targets-length"),
-        pytest.param((B, T, V), (B * T,), None, id="flat-targets"),
-        pytest.param((B * T, V), (B * T,), None, id="flat-logits"),
-        pytest.param((B, T, V), (B, T), (B, T - 1), id="mask-length"),
-    ],
-)
-def test_rejects_shapes_that_do_not_agree(
-    logits_shape: tuple[int, ...],
-    targets_shape: tuple[int, ...],
-    mask_shape: tuple[int, ...] | None,
-) -> None:
-    mask = None if mask_shape is None else torch.ones(mask_shape, dtype=torch.bool)
-    with pytest.raises(ValueError, match="shape"):
-        cross_entropy_loss(
-            torch.zeros(logits_shape), torch.zeros(targets_shape, dtype=torch.long), mask
-        )
+class TestValidation:
+    @pytest.mark.parametrize(
+        ("logits_shape", "targets_shape", "mask_shape"),
+        [
+            pytest.param((B, T, V), (B, T + 1), None, id="targets-length"),
+            pytest.param((B, T, V), (B * T,), None, id="flat-targets"),
+            pytest.param((B * T, V), (B * T,), None, id="flat-logits"),
+            pytest.param((B, T, V), (B, T), (B, T - 1), id="mask-length"),
+        ],
+    )
+    def test_rejects_shapes_that_do_not_agree(
+        self,
+        logits_shape: tuple[int, ...],
+        targets_shape: tuple[int, ...],
+        mask_shape: tuple[int, ...] | None,
+    ) -> None:
+        mask = None if mask_shape is None else torch.ones(mask_shape, dtype=torch.bool)
+        with pytest.raises(ValueError, match="shape"):
+            cross_entropy_loss(
+                torch.zeros(logits_shape), torch.zeros(targets_shape, dtype=torch.long), mask
+            )
