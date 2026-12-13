@@ -1,12 +1,26 @@
-"""AdamW parameter groups: which parameters get weight decay."""
+"""AdamW and its parameter groups: which parameters get weight decay."""
 
 from __future__ import annotations
 
 from typing import Any
 
+import torch
 from torch import nn
 
+from .config import OptimConfig
+
 MIN_DECAY_NDIM = 2
+
+
+def build_optimizer(model: nn.Module, config: OptimConfig) -> torch.optim.AdamW:
+    """AdamW over `param_groups(model)`. Its lr is a placeholder: train_step sets it every step."""
+    return torch.optim.AdamW(
+        param_groups(model, config.weight_decay),
+        lr=0.0,
+        betas=(config.beta1, config.beta2),
+        eps=config.eps,
+        fused=True,
+    )
 
 
 def param_groups(model: nn.Module, weight_decay: float) -> list[dict[str, Any]]:

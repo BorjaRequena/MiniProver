@@ -3,7 +3,8 @@ import torch
 from torch import nn
 
 from miniprover.model import ModelConfig, Transformer
-from miniprover.training.optim import param_groups
+from miniprover.training.config import OptimConfig
+from miniprover.training.optim import build_optimizer, param_groups
 
 
 @pytest.fixture
@@ -57,3 +58,17 @@ class TestParamGroups:
         model(torch.randint(0, 50, (2, 8))).float().square().mean().backward()
         optimizer.step()
         assert not torch.equal(model.embed.weight, before)
+
+
+class TestBuildOptimizer:
+    def test_is_adamw_over_the_param_groups_with_the_configured_hyperparameters(
+        self, model: Transformer
+    ) -> None:
+        config = OptimConfig(weight_decay=0.05, beta1=0.8, beta2=0.9, eps=1e-6)
+        optimizer = build_optimizer(model, config)
+        assert isinstance(optimizer, torch.optim.AdamW)
+        assert [g["weight_decay"] for g in optimizer.param_groups] == [0.05, 0.0]
+        for group, expected in zip(optimizer.param_groups, param_groups(model, 0.05), strict=True):
+            assert ids(group["params"]) == ids(expected["params"])
+            assert group["betas"] == (0.8, 0.9)
+            assert group["eps"] == 1e-6
