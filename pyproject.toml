@@ -8,7 +8,11 @@ dependencies = [
     "numpy>=2.5.5",
     "omegaconf>=2.4.0",
     "torch>=2.15.0",
+    "typer>=0.29.3",
 ]
+
+[project.scripts]
+miniprover = "miniprover.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14"]
@@ -69,7 +73,7 @@ ignore = [
 docstring-code-format = true
 
 [tool.ty.src]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests"]
 
 [tool.pytest]
 minversion = "9.0"

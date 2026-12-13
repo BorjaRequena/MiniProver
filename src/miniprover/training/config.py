@@ -1,7 +1,7 @@
 """Training configuration: one typed schema, grouped by what each part controls.
 
 `TrainConfig` is the single source of truth for a run. YAML files and command
-line overrides only fill it in (see `miniprover.cli`). The trainer receives a
+line overrides only fill it in (see `miniprover.cli.config`). The trainer receives a
 validated `TrainConfig` and nothing else.
 
 Every field outside `run` determines the trained weights. Fields in `run` only

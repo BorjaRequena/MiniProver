@@ -1,8 +1,8 @@
 # Pre-training on raw rewrite chains: ~25M tokens, ~10 min on an M3 Pro.
 #
 # Shards:
-#   python scripts/build_data.py --kind pretrain --tokens 40M --out shards/pretrain --workers 8
-#   python scripts/build_data.py --kind pretrain --tokens 1M --seed 1 --out shards/pretrain_val
+#   miniprover build-data --kind pretrain --tokens 40M --out shards/pretrain --workers 8
+#   miniprover build-data --kind pretrain --tokens 1M --seed 1 --out shards/pretrain_val
 #
 # Anything not set here takes its default from miniprover.training.config;
 # --print-config shows the full resolved config, and every run saves it as config.json.

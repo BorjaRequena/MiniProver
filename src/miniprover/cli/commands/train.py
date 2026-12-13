@@ -1,0 +1,52 @@
+"""`miniprover train`: train from a config file, with optional dotted overrides.
+
+miniprover train --config configs/pretrain/base.yaml
+miniprover train --config configs/pretrain/base.yaml schedule.max_lr=1e-3 run.out_dir=runs/lr1e-3
+miniprover train --config configs/pretrain/smoke.yaml --print-config
+miniprover train --config runs/pretrain_v1/config.json    # rerun, or resume, a run
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from omegaconf.errors import OmegaConfBaseException
+
+from ...training.trainer import ResumeMismatchError, train
+from ..config import load_train_config, to_yaml
+from ..errors import exit_on, fail
+from ..provenance import record_invocation
+
+
+def run(
+    *,
+    config: Annotated[
+        Path,
+        typer.Option(
+            "--config", "-c", exists=True, dir_okay=False, help="YAML or JSON config file"
+        ),
+    ],
+    overrides: Annotated[
+        list[str] | None,
+        typer.Argument(help="dotted overrides, e.g. schedule.max_lr=1e-3", show_default=False),
+    ] = None,
+    print_config: Annotated[
+        bool, typer.Option("--print-config", help="print the resolved config and exit")
+    ] = False,
+) -> None:
+    """Train a model, or resume it: re-running with the same run.out_dir continues the run."""
+    with exit_on(OmegaConfBaseException, ValueError):
+        train_config = load_train_config(config, overrides or [])
+    if print_config:
+        typer.echo(to_yaml(train_config), nl=False)
+        return
+
+    for shard in (train_config.data.train_shard, train_config.data.val_shard):
+        if shard is not None and not Path(shard).exists():
+            fail(f"{shard} not found: build it first with `miniprover build-data`")
+    record_invocation(train_config.run.out_dir)
+    with exit_on(ResumeMismatchError):
+        final = train(train_config)
+    typer.echo(f"final checkpoint: {final}")
