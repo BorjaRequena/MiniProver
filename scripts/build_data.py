@@ -9,18 +9,9 @@ from __future__ import annotations
 
 import argparse
 
+from miniprover.cli import parse_count
 from miniprover.data.build import build_shard, load_shard
 from miniprover.tasks.rewrite import RewriteTask
-
-UNITS = {"K": 10**3, "M": 10**6, "G": 10**9}
-
-
-def parse_count(text: str) -> int:
-    """'200M' -> 200_000_000. Also accepts K, G and plain integers."""
-    text = text.strip().upper()
-    if text and text[-1] in UNITS:
-        return int(float(text[:-1]) * UNITS[text[-1]])
-    return int(text)
 
 
 def main() -> None:

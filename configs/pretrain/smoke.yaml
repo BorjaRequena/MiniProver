@@ -1,0 +1,13 @@
+# A one-minute end-to-end check of the pre-training setup.
+import: [base.yaml]
+
+schedule:
+  total_steps: 50
+  warmup_steps: 5
+  decay_steps: 10
+
+run:
+  out_dir: runs/smoke
+  eval_every: 25
+  eval_batches: 5
+  checkpoint_every: 50
