@@ -1,0 +1,47 @@
+from collections.abc import Callable
+
+import pytest
+
+from miniprover.model import ModelConfig
+from miniprover.training.config import DataConfig, RunConfig, ScheduleConfig, TrainConfig
+from miniprover.training.schedule import wsd_lr
+
+MODEL = ModelConfig(vocab_size=50, max_seq_len=128)
+
+
+class TestScheduleConfig:
+    def test_lr_is_the_wsd_schedule(self) -> None:
+        schedule = ScheduleConfig(total_steps=100, warmup_steps=10, decay_steps=20)
+        kwargs = {"max_lr": schedule.max_lr, "min_lr": schedule.min_lr}
+        for step in (0, 9, 50, 80, 99):
+            assert schedule.lr(step) == wsd_lr(
+                step, total_steps=100, warmup_steps=10, decay_steps=20, **kwargs
+            )
+
+    def test_rejects_warmup_and_decay_longer_than_the_run(self) -> None:
+        with pytest.raises(ValueError, match="total_steps"):
+            ScheduleConfig(total_steps=10, warmup_steps=6, decay_steps=6)
+
+
+class TestTrainConfig:
+    def test_rejects_a_window_longer_than_the_model_context(self) -> None:
+        with pytest.raises(ValueError, match="seq_len"):
+            TrainConfig(
+                model=MODEL,
+                data=DataConfig(train_shard="x.npy", seq_len=MODEL.max_seq_len + 1),
+                run=RunConfig(out_dir="runs/x"),
+            )
+
+    @pytest.mark.parametrize(
+        ("make", "name"),
+        [
+            pytest.param(lambda: DataConfig(train_shard="x.npy", batch_size=0), "batch_size"),
+            pytest.param(lambda: RunConfig(out_dir="x", log_every=0), "log_every"),
+            pytest.param(
+                lambda: ScheduleConfig(total_steps=0, warmup_steps=0, decay_steps=0), "total_steps"
+            ),
+        ],
+    )
+    def test_rejects_non_positive_sizes(self, make: Callable[[], object], name: str) -> None:
+        with pytest.raises(ValueError, match=name):
+            make()
