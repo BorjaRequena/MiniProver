@@ -15,16 +15,18 @@ _FORMATS = {"loss": ".4f", "val_loss": ".4f", "lr": ".2e", "grad_norm": ".3f", "
 class MetricsLog:
     """Appends one JSON object per call to a .jsonl file, and logs it as a readable line.
 
-    The file is the record for analysis (one object per line loads straight into
-    pandas); the log line is for whoever watches the run.
+    The file is the record for analysis (see `miniprover.analysis`). Each object
+    also carries the wall-clock `time` in Unix seconds. The log line is for
+    whoever watches the run.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def log(self, step: int, **metrics: float) -> None:
+        record = {"step": step, "time": time.time(), **metrics}
         with self.path.open("a") as f:
-            f.write(json.dumps({"step": step, **metrics}) + "\n")
+            f.write(json.dumps(record) + "\n")
         parts = [f"step {step:6d}"]
         parts += [f"{k} {v:{_FORMATS.get(k, '.4g')}}" for k, v in metrics.items()]
         logger.info(" | ".join(parts))

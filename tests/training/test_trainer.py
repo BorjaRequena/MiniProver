@@ -194,7 +194,7 @@ class TestTrain:
         assert steps_with(log, "loss") == every(run.log_every, total)
         assert steps_with(log, "val_loss") == [0, *every(run.eval_every, total)]
         last_train = next(r for r in reversed(log) if "loss" in r)
-        assert last_train.keys() == {"step", "loss", "grad_norm", "lr", "tok_per_s"}
+        assert last_train.keys() == {"step", "time", "loss", "grad_norm", "lr", "tok_per_s"}
         assert math.isfinite(last_train["loss"])
 
     def test_initial_val_loss_is_close_to_log_vocab_size(

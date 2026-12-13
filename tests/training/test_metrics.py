@@ -36,16 +36,22 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
 
 
 class TestMetricsLog:
-    def test_appends_one_json_object_per_call(self, tmp_path: Path) -> None:
+    def test_appends_one_timestamped_json_object_per_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         path = tmp_path / "log.jsonl"
-        loss, lr, val_loss = 2.5, 1e-3, 2.0
+        loss, lr, val_loss, now = 2.5, 1e-3, 2.0, 1_700_000_000.0
+        monkeypatch.setattr(metrics.time, "time", lambda: now)
 
         log = MetricsLog(path)
         log.log(1, loss=loss, lr=lr)
         log.log(2, val_loss=val_loss)
 
         records = [json.loads(line) for line in path.read_text().splitlines()]
-        assert records == [{"step": 1, "loss": loss, "lr": lr}, {"step": 2, "val_loss": val_loss}]
+        assert records == [
+            {"step": 1, "time": now, "loss": loss, "lr": lr},
+            {"step": 2, "time": now, "val_loss": val_loss},
+        ]
 
     def test_logs_a_readable_line(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         # the expected line is spelled out because its format is what is being specified:
