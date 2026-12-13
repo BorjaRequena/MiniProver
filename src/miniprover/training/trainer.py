@@ -41,6 +41,10 @@ logger = logging.getLogger(__name__)
 AMP_DTYPES: dict[Precision, torch.dtype | None] = {"bfloat16": torch.bfloat16, "float32": None}
 
 
+class ResumeMismatchError(ValueError):
+    """The run directory holds a checkpoint written by a different config."""
+
+
 @dataclass(frozen=True)
 class StepStats:
     """Detached 0-dim tensors on the model's device. Reading one with .item()
@@ -151,7 +155,9 @@ def resume(state: TrainState, path: Path, config: TrainConfig) -> None:
     payload = load_checkpoint(path)
     changed = _changed_fields(payload["train_config"], config.to_dict(), ignore={"run"})
     if changed:
-        raise ValueError(f"{path} was written by a different config; changed fields: {changed}")
+        raise ResumeMismatchError(
+            f"{path} was written by a different config; changed fields: {changed}"
+        )
     state.load_state_dict(payload)
     logger.info("resumed from %s at step %d", path, state.step)
 

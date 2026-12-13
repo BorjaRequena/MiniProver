@@ -31,7 +31,7 @@ from miniprover.training.config import (
 )
 from miniprover.training.loss import cross_entropy_loss
 from miniprover.training.optim import build_optimizer
-from miniprover.training.trainer import train, train_step
+from miniprover.training.trainer import ResumeMismatchError, train, train_step
 
 TINY = ModelConfig(vocab_size=50, d_model=32, n_layers=2, n_heads=2, n_kv_heads=1, max_seq_len=64)
 BATCH_SIZE, SEQ_LEN = 4, 16
@@ -260,5 +260,5 @@ class TestResume:
         cfg = config(shards, tmp_path)
         train(cfg)
         longer = {"total_steps": 2 * cfg.schedule.total_steps, "warmup_steps": 2, "decay_steps": 2}
-        with pytest.raises(ValueError, match=r"schedule\.total_steps"):
+        with pytest.raises(ResumeMismatchError, match=r"schedule\.total_steps"):
             train(config(shards, tmp_path, schedule=longer))
