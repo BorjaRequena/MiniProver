@@ -1,3 +1,8 @@
+"""TrainState: its state dict holds everything that changes during training, and
+loading one restores model, optimizer, generator and step in place."""
+
+import dataclasses
+
 import numpy as np
 import torch
 
@@ -27,7 +32,7 @@ def advance(state: TrainState) -> None:
         group["lr"] = 1e-3
     state.optimizer.step()
     state.optimizer.zero_grad()
-    state.rng.integers(0, 100)
+    state.rng.random()
     state.step += 1
 
 
@@ -40,9 +45,9 @@ class TestTrainState:
 
         target.load_state_dict(source.state_dict())
 
-        assert target.step == 1
+        assert target.step == source.step
         assert target.rng is target_rng  # restored in place, so references stay live
-        assert target.rng.integers(0, 10**9) == source.rng.integers(0, 10**9)
+        assert target.rng.random() == source.rng.random()
         for a, b in zip(source.model.parameters(), target.model.parameters(), strict=True):
             assert torch.equal(a, b)
         torch.testing.assert_close(
@@ -50,4 +55,4 @@ class TestTrainState:
         )
 
     def test_state_dict_carries_the_model_config(self) -> None:
-        assert fresh_state(seed=0).state_dict()["model_config"]["d_model"] == TINY.d_model
+        assert fresh_state(seed=0).state_dict()["model_config"] == dataclasses.asdict(TINY)

@@ -1,3 +1,6 @@
+"""Training config: each section validates itself on construction, and the
+schedule section answers lr(step) with the WSD schedule it describes."""
+
 from collections.abc import Callable
 
 import pytest
@@ -10,17 +13,22 @@ MODEL = ModelConfig(vocab_size=50, max_seq_len=128)
 
 
 class TestScheduleConfig:
-    def test_lr_is_the_wsd_schedule(self) -> None:
+    def test_lr_is_the_wsd_schedule_it_describes(self) -> None:
         schedule = ScheduleConfig(total_steps=100, warmup_steps=10, decay_steps=20)
-        kwargs = {"max_lr": schedule.max_lr, "min_lr": schedule.min_lr}
-        for step in (0, 9, 50, 80, 99):
+        for step in range(schedule.total_steps):
             assert schedule.lr(step) == wsd_lr(
-                step, total_steps=100, warmup_steps=10, decay_steps=20, **kwargs
+                step,
+                max_lr=schedule.max_lr,
+                min_lr=schedule.min_lr,
+                total_steps=schedule.total_steps,
+                warmup_steps=schedule.warmup_steps,
+                decay_steps=schedule.decay_steps,
             )
 
     def test_rejects_warmup_and_decay_longer_than_the_run(self) -> None:
+        total_steps = 10
         with pytest.raises(ValueError, match="total_steps"):
-            ScheduleConfig(total_steps=10, warmup_steps=6, decay_steps=6)
+            ScheduleConfig(total_steps=total_steps, warmup_steps=total_steps, decay_steps=1)
 
 
 class TestTrainConfig:
@@ -28,15 +36,15 @@ class TestTrainConfig:
         with pytest.raises(ValueError, match="seq_len"):
             TrainConfig(
                 model=MODEL,
-                data=DataConfig(train_shard="x.npy", seq_len=MODEL.max_seq_len + 1),
-                run=RunConfig(out_dir="runs/x"),
+                data=DataConfig(train_shard="train.npy", seq_len=MODEL.max_seq_len + 1),
+                run=RunConfig(out_dir="runs/test"),
             )
 
     @pytest.mark.parametrize(
         ("make", "name"),
         [
-            pytest.param(lambda: DataConfig(train_shard="x.npy", batch_size=0), "batch_size"),
-            pytest.param(lambda: RunConfig(out_dir="x", log_every=0), "log_every"),
+            pytest.param(lambda: DataConfig(train_shard="train.npy", batch_size=0), "batch_size"),
+            pytest.param(lambda: RunConfig(out_dir="runs/test", log_every=0), "log_every"),
             pytest.param(
                 lambda: ScheduleConfig(total_steps=0, warmup_steps=0, decay_steps=0), "total_steps"
             ),
