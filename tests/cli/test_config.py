@@ -24,7 +24,8 @@ class TestLoadTrainConfig:
     def test_fills_defaults_and_the_tokenizer_vocab_size(self, tmp_path: Path) -> None:
         config = load_train_config(write(tmp_path / "c.yaml", MINIMAL))
         assert config.model.vocab_size == CharTokenizer().vocab_size
-        assert config.data.train_shard == "shards/train.npy"
+        assert config.data.mixture[0].shard == "shards/train.npy"
+        assert config.data.mixture[0].weight == 1.0
         assert config.schedule.total_steps == 1500
 
     def test_overrides_win_over_the_file(self, tmp_path: Path) -> None:
@@ -32,6 +33,31 @@ class TestLoadTrainConfig:
         config = load_train_config(path, ["schedule.max_lr=5e-4", "seed=3"])
         assert config.schedule.max_lr == 5e-4
         assert config.seed == 3
+
+    def test_legacy_val_shard_is_logged_under_the_name_val(self, tmp_path: Path) -> None:
+        text = "data: {train_shard: shards/train.npy, val_shard: shards/val.npy}\nrun: {out_dir: runs/test}\n"
+        config = load_train_config(write(tmp_path / "c.yaml", text))
+        assert [(entry.name, entry.shard) for entry in config.data.val_shards] == [
+            ("val", "shards/val.npy")
+        ]
+
+    def test_a_weighted_mixture_loads_from_yaml(self, tmp_path: Path) -> None:
+        text = """
+data:
+  mixture:
+    - {shard: shards/midtrain.npy, weight: 0.8}
+    - {shard: shards/pretrain.npy, weight: 0.2}
+  val_shards:
+    - {name: midtrain, shard: shards/midtrain_val.npy}
+    - {name: pretrain, shard: shards/pretrain_val.npy}
+run: {out_dir: runs/test}
+"""
+        config = load_train_config(write(tmp_path / "c.yaml", text))
+        assert [(entry.shard, entry.weight) for entry in config.data.mixture] == [
+            ("shards/midtrain.npy", 0.8),
+            ("shards/pretrain.npy", 0.2),
+        ]
+        assert [entry.name for entry in config.data.val_shards] == ["midtrain", "pretrain"]
 
     def test_init_from_defaults_to_none_and_loads_from_the_file(self, tmp_path: Path) -> None:
         assert load_train_config(write(tmp_path / "c.yaml", MINIMAL)).init_from is None

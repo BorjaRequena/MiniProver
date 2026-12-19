@@ -28,14 +28,76 @@ def _require_positive(config: object, *names: str) -> None:
 
 
 @dataclass(frozen=True)
+class MixShard:
+    """One source in a training mixture. Weights are relative; they need not sum to 1."""
+
+    shard: str  # a .npy shard written by data.build
+    weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not self.shard:
+            raise ValueError("shard must be a non-empty path")
+        if self.weight <= 0:
+            raise ValueError(f"weight must be positive, got {self.weight}")
+
+
+@dataclass(frozen=True)
+class ValShard:
+    """A named validation shard. The name `val` is logged as `val_loss`."""
+
+    name: str
+    shard: str
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("name must be a non-empty string")
+        if not self.shard:
+            raise ValueError("shard must be a non-empty path")
+
+
+@dataclass(frozen=True)
 class DataConfig:
-    train_shard: str  # a .npy shard written by data.build
-    val_shard: str | None = None
+    mixture: list[MixShard]
+    val_shards: list[ValShard] = field(default_factory=list)
     batch_size: int = 64
     seq_len: int = 256
 
     def __post_init__(self) -> None:
         _require_positive(self, "batch_size", "seq_len")
+        if not self.mixture:
+            raise ValueError("mixture must contain at least one shard")
+        names = [entry.name for entry in self.val_shards]
+        if len(names) != len(set(names)):
+            raise ValueError(f"val shard names must be unique, got {names}")
+
+
+def val_loss_key(name: str) -> str:
+    """Metric name for a validation shard. `val` stays `val_loss` for older runs."""
+    return "val_loss" if name == "val" else f"{name}_val_loss"
+
+
+def normalize_config_dict(config: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite legacy `data.train_shard` / `data.val_shard` into mixture / val_shards.
+
+    Saved configs and YAML from before the mixture schema still load, and a
+    resume comparison sees the same keys on both sides.
+    """
+    normalized = dataclasses.asdict(config) if dataclasses.is_dataclass(config) else dict(config)
+    data = normalized.get("data")
+    if not isinstance(data, dict):
+        return normalized
+    data = dict(data)
+    if "train_shard" in data:
+        if "mixture" in data:
+            raise ValueError("data cannot set both train_shard and mixture")
+        data["mixture"] = [{"shard": data.pop("train_shard"), "weight": 1.0}]
+    if "val_shard" in data:
+        if "val_shards" in data:
+            raise ValueError("data cannot set both val_shard and val_shards")
+        shard = data.pop("val_shard")
+        data["val_shards"] = [] if shard is None else [{"name": "val", "shard": shard}]
+    normalized["data"] = data
+    return normalized
 
 
 @dataclass(frozen=True)

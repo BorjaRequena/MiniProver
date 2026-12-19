@@ -19,7 +19,7 @@ from typing import Any
 from omegaconf import DictConfig, OmegaConf
 
 from ..tokenizer import CharTokenizer
-from ..training.config import TrainConfig
+from ..training.config import TrainConfig, normalize_config_dict
 
 
 def load_train_config(path: str | Path, overrides: Sequence[str] = ()) -> TrainConfig:
@@ -57,4 +57,8 @@ def _load_with_imports(path: Path, seen: tuple[Path, ...] = ()) -> list[DictConf
         raise TypeError(f"{path} must contain a mapping at the top level")
     imports: list[Any] = list(loaded.pop("import", []))
     configs = [c for name in imports for c in _load_with_imports(path.parent / name, (*seen, path))]
-    return [*configs, loaded]
+    container = OmegaConf.to_container(loaded, resolve=False)
+    if not isinstance(container, dict):
+        raise TypeError(f"{path} must contain a mapping at the top level")
+    raw: dict[str, Any] = {str(key): value for key, value in container.items()}
+    return [*configs, OmegaConf.create(normalize_config_dict(raw))]

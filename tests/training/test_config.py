@@ -6,7 +6,15 @@ from collections.abc import Callable
 import pytest
 
 from miniprover.model import ModelConfig
-from miniprover.training.config import DataConfig, RunConfig, ScheduleConfig, TrainConfig
+from miniprover.training.config import (
+    DataConfig,
+    MixShard,
+    RunConfig,
+    ScheduleConfig,
+    TrainConfig,
+    ValShard,
+    normalize_config_dict,
+)
 from miniprover.training.schedule import wsd_lr
 
 MODEL = ModelConfig(vocab_size=50, max_seq_len=128)
@@ -35,7 +43,7 @@ class TestTrainConfig:
     def test_init_from_is_optional_and_outside_run(self) -> None:
         config = TrainConfig(
             model=MODEL,
-            data=DataConfig(train_shard="train.npy", seq_len=32),
+            data=DataConfig(mixture=[MixShard("train.npy")], seq_len=32),
             run=RunConfig(out_dir="runs/test"),
             init_from="runs/pretrain_v1/ckpt_001200.pt",
         )
@@ -46,14 +54,16 @@ class TestTrainConfig:
         with pytest.raises(ValueError, match="seq_len"):
             TrainConfig(
                 model=MODEL,
-                data=DataConfig(train_shard="train.npy", seq_len=MODEL.max_seq_len + 1),
+                data=DataConfig(mixture=[MixShard("train.npy")], seq_len=MODEL.max_seq_len + 1),
                 run=RunConfig(out_dir="runs/test"),
             )
 
     @pytest.mark.parametrize(
         ("make", "name"),
         [
-            pytest.param(lambda: DataConfig(train_shard="train.npy", batch_size=0), "batch_size"),
+            pytest.param(
+                lambda: DataConfig(mixture=[MixShard("train.npy")], batch_size=0), "batch_size"
+            ),
             pytest.param(lambda: RunConfig(out_dir="runs/test", log_every=0), "log_every"),
             pytest.param(
                 lambda: ScheduleConfig(total_steps=0, warmup_steps=0, decay_steps=0), "total_steps"
@@ -63,3 +73,36 @@ class TestTrainConfig:
     def test_rejects_non_positive_sizes(self, make: Callable[[], object], name: str) -> None:
         with pytest.raises(ValueError, match=name):
             make()
+
+
+class TestMixtureConfig:
+    def test_rejects_an_empty_mixture(self) -> None:
+        with pytest.raises(ValueError, match="mixture"):
+            DataConfig(mixture=[])
+
+    def test_rejects_a_non_positive_weight(self) -> None:
+        with pytest.raises(ValueError, match="weight"):
+            MixShard("train.npy", weight=0)
+
+    def test_rejects_duplicate_val_shard_names(self) -> None:
+        with pytest.raises(ValueError, match="unique"):
+            DataConfig(
+                mixture=[MixShard("train.npy")],
+                val_shards=[ValShard("val", "a.npy"), ValShard("val", "b.npy")],
+            )
+
+    def test_legacy_train_and_val_shards_become_a_one_shard_mixture(self) -> None:
+        normalized = normalize_config_dict(
+            {"data": {"train_shard": "train.npy", "val_shard": "val.npy", "batch_size": 8}}
+        )
+        assert normalized["data"] == {
+            "mixture": [{"shard": "train.npy", "weight": 1.0}],
+            "val_shards": [{"name": "val", "shard": "val.npy"}],
+            "batch_size": 8,
+        }
+
+    def test_legacy_null_val_shard_becomes_no_val_shards(self) -> None:
+        normalized = normalize_config_dict(
+            {"data": {"train_shard": "train.npy", "val_shard": None}}
+        )
+        assert normalized["data"]["val_shards"] == []
