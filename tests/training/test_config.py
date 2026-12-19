@@ -32,6 +32,16 @@ class TestScheduleConfig:
 
 
 class TestTrainConfig:
+    def test_init_from_is_optional_and_outside_run(self) -> None:
+        config = TrainConfig(
+            model=MODEL,
+            data=DataConfig(train_shard="train.npy", seq_len=32),
+            run=RunConfig(out_dir="runs/test"),
+            init_from="runs/pretrain_v1/ckpt_001200.pt",
+        )
+        assert config.init_from == "runs/pretrain_v1/ckpt_001200.pt"
+        assert not hasattr(config.run, "init_from")
+
     def test_rejects_a_window_longer_than_the_model_context(self) -> None:
         with pytest.raises(ValueError, match="seq_len"):
             TrainConfig(

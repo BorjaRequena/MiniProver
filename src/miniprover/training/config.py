@@ -98,6 +98,7 @@ class TrainConfig:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     precision: Precision = "bfloat16"  # autocast dtype; weights and optimizer state stay fp32
     seed: int = 0
+    init_from: str | None = None  # another run's checkpoint; loads weights and optimizer, not step
 
     def __post_init__(self) -> None:
         if self.data.seq_len > self.model.max_seq_len:

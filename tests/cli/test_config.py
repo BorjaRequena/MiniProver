@@ -33,6 +33,11 @@ class TestLoadTrainConfig:
         assert config.schedule.max_lr == 5e-4
         assert config.seed == 3
 
+    def test_init_from_defaults_to_none_and_loads_from_the_file(self, tmp_path: Path) -> None:
+        assert load_train_config(write(tmp_path / "c.yaml", MINIMAL)).init_from is None
+        path = write(tmp_path / "d.yaml", MINIMAL + "init_from: runs/pretrain_v1/ckpt_001200.pt\n")
+        assert load_train_config(path).init_from == "runs/pretrain_v1/ckpt_001200.pt"
+
     def test_a_file_overrides_what_it_imports(self, tmp_path: Path) -> None:
         write(tmp_path / "base.yaml", MINIMAL + "seed: 1\nschedule: {max_lr: 1.0e-3}\n")
         child = write(tmp_path / "child.yaml", "import: [base.yaml]\nseed: 2\n")
