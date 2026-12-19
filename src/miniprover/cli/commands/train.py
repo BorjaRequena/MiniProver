@@ -44,8 +44,10 @@ def run(
         typer.echo(to_yaml(train_config), nl=False)
         return
 
-    for shard in (train_config.data.train_shard, train_config.data.val_shard):
-        if shard is not None and not Path(shard).exists():
+    shards = [entry.shard for entry in train_config.data.mixture]
+    shards += [entry.shard for entry in train_config.data.val_shards]
+    for shard in shards:
+        if not Path(shard).exists():
             fail(f"{shard} not found: build it first with `miniprover build-data`")
     if (
         train_config.init_from is not None

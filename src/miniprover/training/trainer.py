@@ -30,9 +30,9 @@ from torch import Tensor
 
 from ..data.build import load_shard
 from ..model import Transformer
-from .batch import Batch, sample_batch
+from .batch import Batch, sample_batch, sample_mixture
 from .checkpoint import checkpoint_path, latest_checkpoint, load_checkpoint, save_checkpoint
-from .config import Precision, TrainConfig
+from .config import Precision, TrainConfig, normalize_config_dict, val_loss_key
 from .loss import cross_entropy_loss
 from .metrics import MetricsLog, Throughput
 from .optim import build_optimizer
@@ -159,7 +159,11 @@ def init_state(config: TrainConfig, device: torch.device) -> TrainState:
 def resume(state: TrainState, path: Path, config: TrainConfig) -> None:
     """Restore `state` from a checkpoint written by the same config, up to `config.run`."""
     payload = load_checkpoint(path)
-    changed = _changed_fields(payload["train_config"], config.to_dict(), ignore={"run"})
+    changed = _changed_fields(
+        normalize_config_dict(payload["train_config"]),
+        normalize_config_dict(config.to_dict()),
+        ignore={"run"},
+    )
     if changed:
         raise ResumeMismatchError(
             f"{path} was written by a different config; changed fields: {changed}"
@@ -203,16 +207,17 @@ def train(config: TrainConfig) -> Path:
     elif config.init_from is not None:
         initialize_from(state, Path(config.init_from), config)
     next_batch = partial(
-        sample_batch,
-        load_shard(config.data.train_shard),
+        sample_mixture,
+        [load_shard(entry.shard) for entry in config.data.mixture],
+        [entry.weight for entry in config.data.mixture],
         batch_size=config.data.batch_size,
         seq_len=config.data.seq_len,
         rng=state.rng,
     )
-    validate = _validator(config, state.model, amp_dtype)
+    validators = _validators(config, state.model, amp_dtype)
 
-    if validate is not None and state.step == 0:
-        metrics.log(0, val_loss=validate())
+    if validators and state.step == 0:
+        metrics.log(0, **{name: evaluate_val() for name, evaluate_val in validators})
     throughput = Throughput()
     total = config.schedule.total_steps
     while state.step < total:
@@ -237,8 +242,8 @@ def train(config: TrainConfig) -> Path:
                 lr=lr,
                 tok_per_s=throughput.rate(),
             )
-        if validate is not None and _due(state.step, config.run.eval_every, total):
-            metrics.log(state.step, val_loss=validate())
+        if validators and _due(state.step, config.run.eval_every, total):
+            metrics.log(state.step, **{name: evaluate_val() for name, evaluate_val in validators})
             throughput.reset()
         if _due(state.step, config.run.checkpoint_every, total):
             _save(state, config, out_dir)
@@ -251,22 +256,26 @@ def _due(step: int, every: int, total: int) -> bool:
     return step % every == 0 or step == total
 
 
-def _validator(
+def _validators(
     config: TrainConfig, model: Transformer, amp_dtype: torch.dtype | None
-) -> Callable[[], float] | None:
-    """The validation loss as a zero-argument function, or None without a val shard."""
-    if config.data.val_shard is None:
-        return None
-    return partial(
-        evaluate,
-        model,
-        load_shard(config.data.val_shard),
-        batch_size=config.data.batch_size,
-        seq_len=config.data.seq_len,
-        n_batches=config.run.eval_batches,
-        seed=config.seed + 1,
-        amp_dtype=amp_dtype,
-    )
+) -> list[tuple[str, Callable[[], float]]]:
+    """One named validation loss per val shard. Empty when the run has none."""
+    return [
+        (
+            val_loss_key(spec.name),
+            partial(
+                evaluate,
+                model,
+                load_shard(spec.shard),
+                batch_size=config.data.batch_size,
+                seq_len=config.data.seq_len,
+                n_batches=config.run.eval_batches,
+                seed=config.seed + 1 + i,
+                amp_dtype=amp_dtype,
+            ),
+        )
+        for i, spec in enumerate(config.data.val_shards)
+    ]
 
 
 def _save(state: TrainState, config: TrainConfig, out_dir: Path) -> Path:

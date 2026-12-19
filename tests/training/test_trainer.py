@@ -24,10 +24,12 @@ from miniprover.training.batch import Batch
 from miniprover.training.checkpoint import checkpoint_path, load_checkpoint
 from miniprover.training.config import (
     DataConfig,
+    MixShard,
     OptimConfig,
     RunConfig,
     ScheduleConfig,
     TrainConfig,
+    ValShard,
 )
 from miniprover.training.loss import cross_entropy_loss
 from miniprover.training.optim import build_optimizer
@@ -162,7 +164,12 @@ def config(
     } | (run or {})
     return TrainConfig(
         model=TINY,
-        data=DataConfig(train_shard=shards[0], val_shard=shards[1], batch_size=4, seq_len=32),
+        data=DataConfig(
+            mixture=[MixShard(shards[0])],
+            val_shards=[ValShard("val", shards[1])],
+            batch_size=4,
+            seq_len=32,
+        ),
         schedule=ScheduleConfig(**schedule_fields),
         run=RunConfig(**run_fields),
         precision="float32",
@@ -204,6 +211,27 @@ class TestTrain:
         last_train = next(r for r in reversed(log) if "loss" in r)
         assert last_train.keys() == {"step", "time", "loss", "grad_norm", "lr", "tok_per_s"}
         assert math.isfinite(last_train["loss"])
+
+    def test_logs_every_named_val_shard(self, shards: tuple[str, str], tmp_path: Path) -> None:
+        cfg = config(shards, tmp_path)
+        cfg = dataclasses.replace(
+            cfg,
+            data=dataclasses.replace(
+                cfg.data,
+                val_shards=[ValShard("midtrain", shards[1]), ValShard("pretrain", shards[0])],
+            ),
+        )
+        train(cfg)
+        log = read_log(tmp_path)
+        assert steps_with(log, "midtrain_val_loss") == [
+            0,
+            *every(cfg.run.eval_every, cfg.schedule.total_steps),
+        ]
+        assert steps_with(log, "pretrain_val_loss") == [
+            0,
+            *every(cfg.run.eval_every, cfg.schedule.total_steps),
+        ]
+        assert steps_with(log, "val_loss") == []
 
     def test_initial_val_loss_is_close_to_log_vocab_size(
         self, shards: tuple[str, str], tmp_path: Path

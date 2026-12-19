@@ -75,7 +75,11 @@ def test_an_invalid_override_is_a_one_line_error(config: Path) -> None:
 
 
 def test_a_missing_shard_points_to_build_data(config: Path, tmp_path: Path) -> None:
-    code, output = train("--config", str(config), f"data.train_shard={tmp_path / 'nope.npy'}")
+    fields = json.loads(config.read_text())
+    fields["data"]["train_shard"] = str(tmp_path / "nope.npy")
+    missing = tmp_path / "missing.yaml"
+    missing.write_text(json.dumps(fields))
+    code, output = train("--config", str(missing))
     assert code == 1
     assert "miniprover build-data" in output
 
