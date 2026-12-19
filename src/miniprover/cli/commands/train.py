@@ -14,7 +14,8 @@ from typing import Annotated
 import typer
 from omegaconf.errors import OmegaConfBaseException
 
-from ...training.trainer import ResumeMismatchError, train
+from ...training.checkpoint import latest_checkpoint
+from ...training.trainer import InitFromError, ResumeMismatchError, train
 from ..config import load_train_config, to_yaml
 from ..errors import exit_on, fail
 from ..provenance import record_invocation
@@ -46,7 +47,13 @@ def run(
     for shard in (train_config.data.train_shard, train_config.data.val_shard):
         if shard is not None and not Path(shard).exists():
             fail(f"{shard} not found: build it first with `miniprover build-data`")
+    if (
+        train_config.init_from is not None
+        and latest_checkpoint(train_config.run.out_dir) is None
+        and not Path(train_config.init_from).is_file()
+    ):
+        fail(f"{train_config.init_from} not found")
     record_invocation(train_config.run.out_dir)
-    with exit_on(ResumeMismatchError):
+    with exit_on(ResumeMismatchError, InitFromError):
         final = train(train_config)
     typer.echo(f"final checkpoint: {final}")

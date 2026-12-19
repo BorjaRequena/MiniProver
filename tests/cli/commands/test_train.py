@@ -90,3 +90,10 @@ def test_resuming_with_a_different_config_is_a_one_line_error(config: Path) -> N
 def test_a_missing_config_file_is_a_usage_error(tmp_path: Path) -> None:
     code, _ = train("--config", str(tmp_path / "missing.yaml"))
     assert code == 2
+
+
+def test_a_missing_init_from_checkpoint_is_a_one_line_error(config: Path, tmp_path: Path) -> None:
+    missing = tmp_path / "missing.pt"
+    code, output = train("--config", str(config), f"init_from={missing}")
+    assert code == 1
+    assert output.startswith(f"error: {missing} not found")
