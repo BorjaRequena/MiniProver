@@ -1,0 +1,36 @@
+# Mid-training as the WSD decay phase branched from pretrain_v1's stable checkpoint:
+# ~4.9M tokens (300 steps), ~2 min on an M3 Pro.
+#
+# Shards:
+#   miniprover build-data --kind midtrain --tokens 10M --out shards/midtrain --workers 8
+#   miniprover build-data --kind midtrain --tokens 1M --split test --seed 1 --out shards/midtrain_val --workers 4
+
+init_from: runs/pretrain_v1/ckpt_001200.pt
+
+data:
+  mixture:
+    - shard: shards/midtrain.npy
+      weight: 0.8
+    - shard: shards/pretrain.npy
+      weight: 0.2
+  val_shards:
+    - name: midtrain
+      shard: shards/midtrain_val.npy
+    - name: pretrain
+      shard: shards/pretrain_val.npy
+  batch_size: 64
+  seq_len: 256
+
+schedule:
+  total_steps: 300
+  warmup_steps: 0
+  decay_steps: 300
+  max_lr: 3.0e-3
+  min_lr: 3.0e-4
+
+run:
+  out_dir: runs/midtrain_v1
+  log_every: 10
+  eval_every: 50
+  eval_batches: 20
+  checkpoint_every: 100
