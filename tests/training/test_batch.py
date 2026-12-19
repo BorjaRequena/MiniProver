@@ -14,7 +14,7 @@ import torch
 from torch import Tensor
 
 from miniprover.data.build import Tokens, load_shard
-from miniprover.training.batch import Batch, sample_batch
+from miniprover.training.batch import Batch, sample_batch, sample_mixture
 
 BATCH_SIZE, SEQ_LEN = 8, 16
 SHARD_LEN = 256  # the longest position shard whose values fit in uint8
@@ -113,3 +113,84 @@ class TestInputs:
     ) -> None:
         with pytest.raises(ValueError, match=message):
             sample_batch(shard, batch_size=batch_size, seq_len=seq_len, rng=rng())
+
+
+def low_shard() -> Tokens:
+    """Position shard whose tokens are all < 100."""
+    return np.arange(80, dtype=np.uint8)
+
+
+def high_shard() -> Tokens:
+    """Position shard whose tokens are all >= 150, so a row's first token names the shard."""
+    return np.arange(150, 230, dtype=np.uint8)
+
+
+def row_sources(batch: Batch) -> list[str]:
+    return ["low" if int(token) < 100 else "high" for token in batch.inputs[:, 0]]
+
+
+class TestSampleMixture:
+    def test_a_one_shard_mixture_matches_sample_batch(self) -> None:
+        shard = position_shard()
+        mixture = sample_mixture([shard], [1.0], batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())
+        plain = sample_batch(shard, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())
+        assert torch.equal(mixture.inputs, plain.inputs)
+        assert torch.equal(mixture.targets, plain.targets)
+
+    def test_every_row_is_a_window_from_one_of_the_shards(self) -> None:
+        batch = sample_mixture(
+            [low_shard(), high_shard()],
+            [1.0, 1.0],
+            batch_size=BATCH_SIZE,
+            seq_len=SEQ_LEN,
+            rng=rng(),
+        )
+        assert batch.inputs.shape == (BATCH_SIZE, SEQ_LEN)
+        for row, source in zip(batch.inputs, row_sources(batch), strict=True):
+            start = int(row[0])
+            expected = torch.arange(start, start + SEQ_LEN)
+            assert torch.equal(row, expected)
+            assert source in {"low", "high"}
+
+    def test_rows_in_one_batch_can_come_from_different_shards(self) -> None:
+        batch = sample_mixture(
+            [low_shard(), high_shard()],
+            [1.0, 1.0],
+            batch_size=64,
+            seq_len=SEQ_LEN,
+            rng=rng(),
+        )
+        assert set(row_sources(batch)) == {"low", "high"}
+
+    def test_row_frequencies_follow_the_weights(self) -> None:
+        n_rows = 4_000
+        batch = sample_mixture(
+            [low_shard(), high_shard()],
+            [4.0, 1.0],  # relative weights, need not sum to 1
+            batch_size=n_rows,
+            seq_len=SEQ_LEN,
+            rng=rng(),
+        )
+        low_fraction = row_sources(batch).count("low") / n_rows
+        assert low_fraction == pytest.approx(0.8, abs=0.03)
+
+    def test_the_same_seed_gives_the_same_mixture_batch(self) -> None:
+        shards = [low_shard(), high_shard()]
+        weights = [0.7, 0.3]
+        a = sample_mixture(shards, weights, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())
+        b = sample_mixture(shards, weights, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())
+        assert torch.equal(a.inputs, b.inputs)
+
+    @pytest.mark.parametrize(
+        ("shards", "weights", "message"),
+        [
+            pytest.param([low_shard()], [1.0, 1.0], "same length", id="length-mismatch"),
+            pytest.param([], [], "at least one", id="empty"),
+            pytest.param([low_shard(), high_shard()], [1.0, 0.0], "positive", id="zero-weight"),
+        ],
+    )
+    def test_rejects_an_invalid_mixture(
+        self, shards: list[Tokens], weights: list[float], message: str
+    ) -> None:
+        with pytest.raises(ValueError, match=message):
+            sample_mixture(shards, weights, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())

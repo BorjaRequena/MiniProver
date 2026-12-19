@@ -8,6 +8,7 @@ targets the model learns to predict.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -70,3 +71,41 @@ def sample_batch(
     inputs = torch.tensor(window[:, :-1], dtype=torch.long)
     targets = torch.tensor(window[:, 1:], dtype=torch.long)
     return Batch(inputs, targets)
+
+
+def sample_mixture(
+    shards: Sequence[npt.NDArray[np.uint8]],
+    weights: Sequence[float],
+    *,
+    batch_size: int,
+    seq_len: int,
+    rng: np.random.Generator,
+) -> Batch:
+    """Sample a batch whose rows come from a weighted mixture of shards.
+
+    A one-shard mixture is exactly `sample_batch`, including RNG consumption, so
+    a resumed pre-training run stays bit-exact. With several shards, each row
+    independently draws a shard in proportion to `weights`, then a window from
+    that shard.
+    """
+    if len(shards) != len(weights):
+        raise ValueError(
+            f"shards and weights must have the same length, got {len(shards)} and {len(weights)}"
+        )
+    if not shards:
+        raise ValueError("mixture must contain at least one shard")
+    if any(weight <= 0 for weight in weights):
+        raise ValueError("every mixture weight must be positive")
+    if len(shards) == 1:
+        return sample_batch(shards[0], batch_size=batch_size, seq_len=seq_len, rng=rng)
+
+    probabilities = np.asarray(weights, dtype=np.float64)
+    probabilities /= probabilities.sum()
+    chosen = rng.choice(len(shards), size=batch_size, p=probabilities)
+    rows = [
+        sample_batch(shards[int(index)], batch_size=1, seq_len=seq_len, rng=rng) for index in chosen
+    ]
+    return Batch(
+        inputs=torch.cat([row.inputs for row in rows]),
+        targets=torch.cat([row.targets for row in rows]),
+    )
