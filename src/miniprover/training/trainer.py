@@ -2,6 +2,7 @@
 
     state = init_state(config)                 seeded model, optimizer, batch generator
     resume(state, latest checkpoint)           if the run directory has one
+    initialize_from(state, config.init_from)   else, if branching from another run
     while state.step < total_steps:
         stats = train_step(model, opt, batch)  forward, loss, backward, clip, update
         log / evaluate / checkpoint when due
@@ -13,6 +14,7 @@ checkpointed, so a resumed run matches an uninterrupted one bit for bit (on CPU)
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 from collections.abc import Callable
@@ -43,6 +45,10 @@ AMP_DTYPES: dict[Precision, torch.dtype | None] = {"bfloat16": torch.bfloat16, "
 
 class ResumeMismatchError(ValueError):
     """The run directory holds a checkpoint written by a different config."""
+
+
+class InitFromError(ValueError):
+    """`init_from` does not name a checkpoint this run can start from."""
 
 
 @dataclass(frozen=True)
@@ -162,6 +168,27 @@ def resume(state: TrainState, path: Path, config: TrainConfig) -> None:
     logger.info("resumed from %s at step %d", path, state.step)
 
 
+def initialize_from(state: TrainState, path: Path, config: TrainConfig) -> None:
+    """Start a new run from another run's checkpoint.
+
+    Loads weights and optimizer state only. Step stays 0 and the data RNG stays
+    the one `init_state` seeded: the schedule, the data and the run directory
+    are new, so this is a branch, not a continuation.
+    """
+    if not path.is_file():
+        raise InitFromError(f"{path} not found")
+    payload = load_checkpoint(path)
+    saved_model = payload.get("model_config")
+    if saved_model != dataclasses.asdict(config.model):
+        raise InitFromError(f"{path} was written by a different model config")
+    missing = [key for key in ("model", "optimizer") if key not in payload]
+    if missing:
+        raise InitFromError(f"{path} is missing {missing}")
+    state.model.load_state_dict(payload["model"])
+    state.optimizer.load_state_dict(payload["optimizer"])
+    logger.info("initialized from %s (parent step %s)", path, payload.get("step"))
+
+
 def train(config: TrainConfig) -> Path:
     """Run, or resume, training. Returns the path of the final checkpoint."""
     out_dir = Path(config.run.out_dir)
@@ -173,6 +200,8 @@ def train(config: TrainConfig) -> Path:
     state = init_state(config, resolve_device(config.run.device))
     if (path := latest_checkpoint(out_dir)) is not None:
         resume(state, path, config)
+    elif config.init_from is not None:
+        initialize_from(state, Path(config.init_from), config)
     next_batch = partial(
         sample_batch,
         load_shard(config.data.train_shard),

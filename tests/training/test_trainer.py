@@ -31,7 +31,15 @@ from miniprover.training.config import (
 )
 from miniprover.training.loss import cross_entropy_loss
 from miniprover.training.optim import build_optimizer
-from miniprover.training.trainer import ResumeMismatchError, train, train_step
+from miniprover.training.trainer import (
+    InitFromError,
+    ResumeMismatchError,
+    init_state,
+    initialize_from,
+    resolve_device,
+    train,
+    train_step,
+)
 
 TINY = ModelConfig(vocab_size=50, d_model=32, n_layers=2, n_heads=2, n_kv_heads=1, max_seq_len=64)
 BATCH_SIZE, SEQ_LEN = 4, 16
@@ -262,3 +270,87 @@ class TestResume:
         longer = {"total_steps": 2 * cfg.schedule.total_steps, "warmup_steps": 2, "decay_steps": 2}
         with pytest.raises(ResumeMismatchError, match=r"schedule\.total_steps"):
             train(config(shards, tmp_path, schedule=longer))
+
+
+def parent_checkpoint(shards: tuple[str, str], tmp_path: Path) -> Path:
+    parent_dir = tmp_path / "parent"
+    parent = config(shards, parent_dir)
+    train(parent)
+    return checkpoint_path(parent_dir, parent.schedule.total_steps)
+
+
+class TestInitFrom:
+    def test_loads_parent_weights_and_optimizer_and_resets_the_step(
+        self, shards: tuple[str, str], tmp_path: Path
+    ) -> None:
+        parent_ckpt = parent_checkpoint(shards, tmp_path)
+        parent = load_checkpoint(parent_ckpt)
+        child = dataclasses.replace(config(shards, tmp_path / "child"), init_from=str(parent_ckpt))
+        state = init_state(child, resolve_device("cpu"))
+        fresh = {k: v.clone() for k, v in state.model.state_dict().items()}
+
+        initialize_from(state, parent_ckpt, child)
+
+        assert state.step == 0
+        assert any(not torch.equal(fresh[k], state.model.state_dict()[k]) for k in fresh)
+        for key, value in parent["model"].items():
+            torch.testing.assert_close(state.model.state_dict()[key], value)
+        loaded = state.optimizer.state_dict()["state"]
+        for key, moments in parent["optimizer"]["state"].items():
+            torch.testing.assert_close(loaded[key]["exp_avg"], moments["exp_avg"])
+            torch.testing.assert_close(loaded[key]["exp_avg_sq"], moments["exp_avg_sq"])
+
+    def test_a_branched_run_starts_at_step_zero_and_then_trains(
+        self, shards: tuple[str, str], tmp_path: Path
+    ) -> None:
+        parent_ckpt = parent_checkpoint(shards, tmp_path)
+        child_dir = tmp_path / "child"
+        child = dataclasses.replace(
+            config(
+                shards,
+                child_dir,
+                schedule={"total_steps": 3, "warmup_steps": 0, "decay_steps": 3},
+            ),
+            init_from=str(parent_ckpt),
+        )
+        train(child)
+
+        log = read_log(child_dir)
+        assert log[0]["step"] == 0
+        final = load_checkpoint(checkpoint_path(child_dir, child.schedule.total_steps))
+        assert final["step"] == child.schedule.total_steps
+        assert final["train_config"]["init_from"] == str(parent_ckpt)
+
+    def test_a_resume_of_the_child_does_not_reload_the_parent(
+        self, shards: tuple[str, str], tmp_path: Path
+    ) -> None:
+        parent_ckpt = parent_checkpoint(shards, tmp_path)
+        child_dir = tmp_path / "child"
+        child = dataclasses.replace(config(shards, child_dir), init_from=str(parent_ckpt))
+        train(child)
+        final = load_checkpoint(checkpoint_path(child_dir, child.schedule.total_steps))["model"]
+
+        checkpoint_path(child_dir, child.schedule.total_steps).unlink()
+        parent_ckpt.unlink()  # resume must not need the parent file
+        train(child)
+
+        resumed = load_checkpoint(checkpoint_path(child_dir, child.schedule.total_steps))["model"]
+        assert all(torch.equal(final[k], resumed[k]) for k in final)
+
+    def test_refuses_a_missing_checkpoint(self, shards: tuple[str, str], tmp_path: Path) -> None:
+        child = dataclasses.replace(
+            config(shards, tmp_path), init_from=str(tmp_path / "missing.pt")
+        )
+        with pytest.raises(InitFromError, match="not found"):
+            train(child)
+
+    def test_refuses_a_checkpoint_from_a_different_model(
+        self, shards: tuple[str, str], tmp_path: Path
+    ) -> None:
+        parent_ckpt = parent_checkpoint(shards, tmp_path)
+        wider = dataclasses.replace(TINY, d_model=64, n_heads=4, n_kv_heads=2)
+        child = dataclasses.replace(
+            config(shards, tmp_path / "child"), model=wider, init_from=str(parent_ckpt)
+        )
+        with pytest.raises(InitFromError, match="different model config"):
+            train(child)
