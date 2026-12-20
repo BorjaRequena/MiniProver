@@ -160,7 +160,8 @@ class TrainConfig:
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     precision: Precision = "bfloat16"  # autocast dtype; weights and optimizer state stay fp32
     seed: int = 0
-    init_from: str | None = None  # another run's checkpoint; loads weights and optimizer, not step
+    init_from: str | None = None  # another run's checkpoint; loads weights, optionally optimizer
+    load_optimizer: bool = True  # False for SFT: weights-only init with a fresh optimizer + warmup
 
     def __post_init__(self) -> None:
         if self.data.seq_len > self.model.max_seq_len:
@@ -170,3 +171,30 @@ class TrainConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> TrainConfig:
+        """Rebuild from a serialized dict (e.g. a checkpoint or config.json).
+
+        Rewrites legacy `data.train_shard` / `val_shard` keys and lets each
+        dataclass supply its own defaults for fields added since it was saved.
+        """
+        normalized = normalize_config_dict(raw)
+        data_section = dict(normalized["data"])
+        data_section["mixture"] = [MixShard(**entry) for entry in data_section["mixture"]]
+        if "val_shards" in data_section:
+            data_section["val_shards"] = [ValShard(**entry) for entry in data_section["val_shards"]]
+        sections = {"model", "data", "run", "optim", "schedule"}
+        rest = {k: v for k, v in normalized.items() if k not in sections}
+        return cls(
+            model=ModelConfig(**normalized["model"]),
+            data=DataConfig(**data_section),
+            run=RunConfig(**normalized["run"]),
+            optim=OptimConfig(**normalized["optim"]) if "optim" in normalized else OptimConfig(),
+            schedule=(
+                ScheduleConfig(**normalized["schedule"])
+                if "schedule" in normalized
+                else ScheduleConfig()
+            ),
+            **rest,
+        )

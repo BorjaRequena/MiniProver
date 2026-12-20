@@ -14,7 +14,6 @@ checkpointed, so a resumed run matches an uninterrupted one bit for bit (on CPU)
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import json
 import logging
 from collections.abc import Callable
@@ -28,11 +27,11 @@ import numpy.typing as npt
 import torch
 from torch import Tensor
 
-from ..data.build import load_shard
+from ..data.build import load_mask, load_shard
 from ..model import Transformer
 from .batch import Batch, sample_batch, sample_mixture
 from .checkpoint import checkpoint_path, latest_checkpoint, load_checkpoint, save_checkpoint
-from .config import Precision, TrainConfig, normalize_config_dict, val_loss_key
+from .config import Precision, TrainConfig, val_loss_key
 from .loss import cross_entropy_loss
 from .metrics import MetricsLog, Throughput
 from .optim import build_optimizer
@@ -108,9 +107,10 @@ def train_step(
     device = next(model.parameters()).device
     for param_group in optimizer.param_groups:
         param_group["lr"] = lr
+    loss_mask = None if batch.loss_mask is None else batch.loss_mask.to(device)
     with autocast(device, amp_dtype):
         logits = model(batch.inputs.to(device))
-        loss = cross_entropy_loss(logits, batch.targets.to(device))
+        loss = cross_entropy_loss(logits, batch.targets.to(device), loss_mask)
     loss.backward()
     preclip_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
     optimizer.step()
@@ -128,21 +128,27 @@ def evaluate(
     n_batches: int,
     seed: int,
     amp_dtype: torch.dtype | None,
+    mask: npt.NDArray[np.uint8] | None = None,
 ) -> float:
-    """Mean loss over `n_batches` windows drawn with a fixed seed, so every call
-    sees the same windows and the values are comparable across the run."""
+    """Token-level mean loss over `n_batches` windows drawn with a fixed seed, so
+    every call sees the same windows and values are comparable across the run."""
     device = next(model.parameters()).device
     rng = np.random.default_rng(seed)
     was_training = model.training
     model.eval()
-    total = torch.zeros((), device=device)
+    total_loss = torch.zeros((), device=device)
+    total_tokens = torch.zeros((), device=device)
     for _ in range(n_batches):
-        batch = sample_batch(tokens, batch_size=batch_size, seq_len=seq_len, rng=rng)
+        batch = sample_batch(tokens, batch_size=batch_size, seq_len=seq_len, rng=rng, mask=mask)
+        targets = batch.targets.to(device)
+        loss_mask = None if batch.loss_mask is None else batch.loss_mask.to(device)
         with autocast(device, amp_dtype):
             logits = model(batch.inputs.to(device))
-        total += cross_entropy_loss(logits, batch.targets.to(device))
+        n_tokens = targets.numel() if loss_mask is None else loss_mask.sum()
+        total_loss += cross_entropy_loss(logits, targets, loss_mask) * n_tokens
+        total_tokens += n_tokens
     model.train(was_training)
-    return total.item() / n_batches
+    return (total_loss / total_tokens.clamp(min=1)).item()
 
 
 def init_state(config: TrainConfig, device: torch.device) -> TrainState:
@@ -159,11 +165,8 @@ def init_state(config: TrainConfig, device: torch.device) -> TrainState:
 def resume(state: TrainState, path: Path, config: TrainConfig) -> None:
     """Restore `state` from a checkpoint written by the same config, up to `config.run`."""
     payload = load_checkpoint(path)
-    changed = _changed_fields(
-        normalize_config_dict(payload["train_config"]),
-        normalize_config_dict(config.to_dict()),
-        ignore={"run"},
-    )
+    saved = TrainConfig.from_dict(payload["train_config"])
+    changed = _changed_fields(saved.to_dict(), config.to_dict(), ignore={"run"})
     if changed:
         raise ResumeMismatchError(
             f"{path} was written by a different config; changed fields: {changed}"
@@ -175,22 +178,24 @@ def resume(state: TrainState, path: Path, config: TrainConfig) -> None:
 def initialize_from(state: TrainState, path: Path, config: TrainConfig) -> None:
     """Start a new run from another run's checkpoint.
 
-    Loads weights and optimizer state only. Step stays 0 and the data RNG stays
-    the one `init_state` seeded: the schedule, the data and the run directory
-    are new, so this is a branch, not a continuation.
+    Loads weights and, when `config.load_optimizer` is True, optimizer state.
+    Step stays 0 and the data RNG stays the one `init_state` seeded: the
+    schedule, the data and the run directory are new, so this is a branch, not
+    a continuation.
     """
     if not path.is_file():
         raise InitFromError(f"{path} not found")
     payload = load_checkpoint(path)
-    saved_model = payload.get("model_config")
-    if saved_model != dataclasses.asdict(config.model):
-        raise InitFromError(f"{path} was written by a different model config")
-    missing = [key for key in ("model", "optimizer") if key not in payload]
-    if missing:
-        raise InitFromError(f"{path} is missing {missing}")
-    state.model.load_state_dict(payload["model"])
-    state.optimizer.load_state_dict(payload["optimizer"])
-    logger.info("initialized from %s (parent step %s)", path, payload.get("step"))
+    try:
+        parent_step = state.load_weights(payload, load_optimizer=config.load_optimizer)
+    except (KeyError, TypeError, ValueError) as err:
+        raise InitFromError(f"{path}: {err}") from err
+    logger.info(
+        "initialized from %s (parent step %s, optimizer=%s)",
+        path,
+        parent_step,
+        "loaded" if config.load_optimizer else "fresh",
+    )
 
 
 def train(config: TrainConfig) -> Path:
@@ -213,6 +218,7 @@ def train(config: TrainConfig) -> Path:
         batch_size=config.data.batch_size,
         seq_len=config.data.seq_len,
         rng=state.rng,
+        masks=[load_mask(entry.shard) for entry in config.data.mixture],
     )
     validators = _validators(config, state.model, amp_dtype)
 
@@ -272,6 +278,7 @@ def _validators(
                 n_batches=config.run.eval_batches,
                 seed=config.seed + 1 + i,
                 amp_dtype=amp_dtype,
+                mask=load_mask(spec.shard),
             ),
         )
         for i, spec in enumerate(config.data.val_shards)

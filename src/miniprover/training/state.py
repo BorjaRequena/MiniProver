@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from ..model import Transformer
+from ..model import ModelConfig, Transformer
 
 
 @dataclass
@@ -37,3 +37,22 @@ class TrainState:
         self.rng.bit_generator.state = state["numpy_rng"]
         torch.set_rng_state(state["torch_rng"])
         self.step = state["step"]
+
+    def load_weights(self, state: dict[str, Any], *, load_optimizer: bool = True) -> int | None:
+        """Load weights (and optionally optimizer state) for branching a new run.
+
+        Leaves `step` and RNG state untouched. Returns the parent checkpoint's
+        step if present.
+        """
+        saved_model = state.get("model_config")
+        if not isinstance(saved_model, dict) or ModelConfig(**saved_model) != self.model.config:
+            raise ValueError("checkpoint was written by a different model config")
+        if "model" not in state:
+            raise KeyError("missing 'model' weights")
+        if load_optimizer and "optimizer" not in state:
+            raise KeyError("missing 'optimizer' state")
+        self.model.load_state_dict(state["model"])
+        if load_optimizer:
+            self.optimizer.load_state_dict(state["optimizer"])
+        parent_step = state.get("step")
+        return parent_step if isinstance(parent_step, int) else None

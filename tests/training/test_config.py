@@ -48,7 +48,9 @@ class TestTrainConfig:
             init_from="runs/pretrain_v1/ckpt_001200.pt",
         )
         assert config.init_from == "runs/pretrain_v1/ckpt_001200.pt"
+        assert config.load_optimizer is True
         assert not hasattr(config.run, "init_from")
+        assert not hasattr(config.run, "load_optimizer")
 
     def test_rejects_a_window_longer_than_the_model_context(self) -> None:
         with pytest.raises(ValueError, match="seq_len"):
@@ -106,3 +108,29 @@ class TestMixtureConfig:
             {"data": {"train_shard": "train.npy", "val_shard": None}}
         )
         assert normalized["data"]["val_shards"] == []
+
+    def test_from_dict_round_trips_and_fills_defaults_for_legacy_configs(self) -> None:
+        cfg = TrainConfig(
+            model=MODEL,
+            data=DataConfig(
+                mixture=[MixShard("train.npy", 0.8), MixShard("replay.npy", 0.2)],
+                val_shards=[ValShard("val", "val.npy")],
+                seq_len=32,
+            ),
+            run=RunConfig(out_dir="runs/test"),
+            init_from="runs/parent/ckpt_000100.pt",
+            load_optimizer=False,
+        )
+        assert TrainConfig.from_dict(cfg.to_dict()) == cfg
+
+        # legacy dict: old train_shard/val_shard keys, missing init_from and load_optimizer
+        legacy = {
+            "model": cfg.to_dict()["model"],
+            "data": {"train_shard": "train.npy", "val_shard": "val.npy", "seq_len": 32},
+            "run": {"out_dir": "runs/legacy"},
+        }
+        rebuilt = TrainConfig.from_dict(legacy)
+        assert rebuilt.data.mixture == [MixShard("train.npy", 1.0)]
+        assert rebuilt.data.val_shards == [ValShard("val", "val.npy")]
+        assert rebuilt.init_from is None
+        assert rebuilt.load_optimizer is True

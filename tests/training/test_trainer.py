@@ -14,13 +14,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 
 from miniprover.data.build import build_shard
 from miniprover.model import ModelConfig, Transformer
 from miniprover.tasks.rewrite.task import RewriteTask
-from miniprover.training.batch import Batch
+from miniprover.training.batch import Batch, sample_batch
 from miniprover.training.checkpoint import checkpoint_path, load_checkpoint
 from miniprover.training.config import (
     DataConfig,
@@ -36,6 +37,7 @@ from miniprover.training.optim import build_optimizer
 from miniprover.training.trainer import (
     InitFromError,
     ResumeMismatchError,
+    evaluate,
     init_state,
     initialize_from,
     resolve_device,
@@ -133,6 +135,46 @@ class TestTrainStep:
         assert stats.loss.dtype == torch.float32
         assert torch.isfinite(stats.loss)
         assert all(p.dtype == torch.float32 for p in model.parameters())
+
+    def test_passes_loss_mask_to_cross_entropy(self, model: Transformer, batch: Batch) -> None:
+        mask = torch.zeros_like(batch.targets, dtype=torch.bool)
+        mask[:, SEQ_LEN // 2 :] = True
+        masked = Batch(inputs=batch.inputs, targets=batch.targets, loss_mask=mask)
+        with torch.no_grad():
+            expected = cross_entropy_loss(model(batch.inputs), batch.targets, mask)
+        stats = train_step(model, adamw(model), masked, lr=1e-3, grad_clip=1.0, amp_dtype=None)
+        torch.testing.assert_close(stats.loss, expected)
+
+    def test_evaluate_weights_masked_batches_by_trained_tokens(self, model: Transformer) -> None:
+        # Build a shard whose two halves have very different active-token counts so
+        # batch-level averaging and token-level averaging disagree.
+        seq_len = 8
+        tokens = np.arange(64, dtype=np.uint8) % TINY.vocab_size
+        mask = np.zeros(64, dtype=np.uint8)
+        mask[:16] = 1
+        mask[32:34] = 1  # sparse region
+
+        val = evaluate(
+            model,
+            tokens,
+            batch_size=1,
+            seq_len=seq_len,
+            n_batches=12,
+            seed=0,
+            amp_dtype=None,
+            mask=mask,
+        )
+        rng = np.random.default_rng(0)
+
+        num, den = 0.0, 0
+        with torch.no_grad():
+            for _ in range(12):
+                b = sample_batch(tokens, batch_size=1, seq_len=seq_len, rng=rng, mask=mask)
+                assert b.loss_mask is not None
+                n_tok = int(b.loss_mask.sum().item())
+                num += cross_entropy_loss(model(b.inputs), b.targets, b.loss_mask).item() * n_tok
+                den += n_tok
+        assert val == pytest.approx(num / den, rel=1e-5)
 
 
 @pytest.fixture(scope="module")
@@ -382,3 +424,49 @@ class TestInitFrom:
         )
         with pytest.raises(InitFromError, match="different model config"):
             train(child)
+
+    def test_load_optimizer_false_loads_weights_only(
+        self, shards: tuple[str, str], tmp_path: Path
+    ) -> None:
+        parent_ckpt = parent_checkpoint(shards, tmp_path)
+        parent = load_checkpoint(parent_ckpt)
+        child = dataclasses.replace(
+            config(shards, tmp_path / "child"),
+            init_from=str(parent_ckpt),
+            load_optimizer=False,
+        )
+        state = init_state(child, resolve_device("cpu"))
+        initialize_from(state, parent_ckpt, child)
+
+        for key, value in parent["model"].items():
+            torch.testing.assert_close(state.model.state_dict()[key], value)
+        assert state.optimizer.state_dict()["state"] == {}
+
+    def test_sft_shard_trains_with_companion_loss_mask(self, tmp_path: Path) -> None:
+        task = RewriteTask()
+        sft_train = build_shard(task, "sft", 15_000, tmp_path / "sft", seed=0)
+        sft_val = build_shard(task, "sft", 4_000, tmp_path / "sft_val", seed=1, split="test")
+        cfg = TrainConfig(
+            model=TINY,
+            data=DataConfig(
+                mixture=[MixShard(str(sft_train))],
+                val_shards=[ValShard("sft", str(sft_val))],
+                batch_size=8,
+                seq_len=64,
+            ),
+            schedule=ScheduleConfig(total_steps=30, warmup_steps=5, decay_steps=10),
+            run=RunConfig(
+                out_dir=str(tmp_path / "run"),
+                device="cpu",
+                log_every=10,
+                eval_every=30,
+                eval_batches=2,
+                checkpoint_every=30,
+            ),
+            precision="float32",
+        )
+        train(cfg)
+        initial, final = (
+            r["sft_val_loss"] for r in read_log(tmp_path / "run") if "sft_val_loss" in r
+        )
+        assert final < initial - 0.5
