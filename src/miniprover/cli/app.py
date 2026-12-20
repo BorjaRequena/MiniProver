@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 import typer
 
-from .commands import build_data, train
+from .commands import build_data, evaluate, train
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
@@ -19,6 +19,7 @@ app = typer.Typer(
 )
 app.command("build-data")(build_data.run)
 app.command("train")(train.run)
+app.command("eval")(evaluate.run)
 
 
 @app.callback()

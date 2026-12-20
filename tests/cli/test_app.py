@@ -11,6 +11,7 @@ def test_help_lists_every_command() -> None:
     assert result.exit_code == 0
     assert "build-data" in result.output
     assert "train" in result.output
+    assert "eval" in result.output
 
 
 def test_an_unknown_command_is_a_usage_error() -> None:
