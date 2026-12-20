@@ -194,3 +194,48 @@ class TestSampleMixture:
     ) -> None:
         with pytest.raises(ValueError, match=message):
             sample_mixture(shards, weights, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng())
+
+
+class TestLossMask:
+    def test_mask_is_shifted_together_with_targets(self) -> None:
+        # position shard where token i has value i; mark only even positions as trained
+        shard = position_shard()
+        mask = (np.arange(SHARD_LEN) % 2 == 0).astype(np.uint8)
+        batch = sample_batch(shard, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng(), mask=mask)
+        assert batch.loss_mask is not None
+        assert batch.loss_mask.dtype == torch.bool
+        assert batch.loss_mask.shape == (BATCH_SIZE, SEQ_LEN)
+        assert torch.equal(batch.loss_mask, batch.targets % 2 == 0)
+
+    def test_rejects_a_mask_whose_shape_differs_from_tokens(self) -> None:
+        shard = position_shard()
+        bad_mask = np.ones(SHARD_LEN - 1, dtype=np.uint8)
+        with pytest.raises(ValueError, match="mask shape"):
+            sample_batch(shard, batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng(), mask=bad_mask)
+
+    def test_mixture_gives_all_true_rows_to_unmasked_shards(self) -> None:
+        low, high = low_shard(), high_shard()
+        low_mask = np.zeros(len(low), dtype=np.uint8)  # masked shard: all False
+        batch = sample_mixture(
+            [low, high],
+            [1.0, 1.0],
+            batch_size=32,
+            seq_len=SEQ_LEN,
+            rng=rng(),
+            masks=[low_mask, None],
+        )
+        assert batch.loss_mask is not None
+        for row_mask, source in zip(batch.loss_mask, row_sources(batch), strict=True):
+            assert bool(row_mask.any()) is (source == "high")
+            assert bool(row_mask.all()) is (source == "high")
+
+    def test_mixture_rejects_masks_length_mismatch(self) -> None:
+        with pytest.raises(ValueError, match="same length"):
+            sample_mixture(
+                [low_shard(), high_shard()],
+                [1.0, 1.0],
+                batch_size=BATCH_SIZE,
+                seq_len=SEQ_LEN,
+                rng=rng(),
+                masks=[None],
+            )
