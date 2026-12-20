@@ -1,9 +1,9 @@
 """Pre-generate token shards so training never waits on Python data generation.
 
 A shard is a flat uint8 array of whole documents, each framed as BOS ... EOS,
-saved as .npy with a .json sidecar recording how it was made. Training samples
-random fixed-length windows from it (nanoGPT-style packing). Windows may span
-document boundaries, which is standard for pre-training.
+saved as `<out>.npy` with a `<out>.json` sidecar recording how it was made.
+SFT shards also write `<out>_mask.npy` (uint8 0/1) aligned with the tokens.
+Training samples random fixed-length windows from it (nanoGPT-style packing).
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import random
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -62,6 +63,18 @@ def generate_sft_tokens(
     return np.array(ids, dtype=np.uint8), np.array(mask, dtype=np.uint8)
 
 
+def _run_chunks[T](
+    job: Callable[[int, str], T],
+    sizes: Sequence[int],
+    seeds: Sequence[str],
+    workers: int,
+) -> list[T]:
+    if workers == 1:  # in-process: easier to debug and profile
+        return list(map(job, sizes, seeds))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(job, sizes, seeds))
+
+
 def build_shard(
     task: Task[Any],
     kind: ShardKind,
@@ -99,23 +112,17 @@ def build_shard(
     mask_file: Path | None = None
 
     if kind == "sft":
-        sft_job = partial(generate_sft_tokens, task, split=split)
-        if workers == 1:
-            sft_chunks = list(map(sft_job, sizes, seeds))
-        else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                sft_chunks = list(pool.map(sft_job, sizes, seeds))
+        sft_chunks = _run_chunks(
+            partial(generate_sft_tokens, task, split=split), sizes, seeds, workers
+        )
         tokens = np.concatenate([chunk_ids for chunk_ids, _ in sft_chunks])
         loss_mask = np.concatenate([chunk_mask for _, chunk_mask in sft_chunks])
         mask_file = mask_path(path)
         np.save(mask_file, loss_mask)
     else:
-        doc_job = partial(generate_tokens, task, kind, split=split)
-        if workers == 1:  # in-process: easier to debug and profile
-            chunks = list(map(doc_job, sizes, seeds))
-        else:
-            with ProcessPoolExecutor(max_workers=workers) as pool:
-                chunks = list(pool.map(doc_job, sizes, seeds))
+        chunks = _run_chunks(
+            partial(generate_tokens, task, kind, split=split), sizes, seeds, workers
+        )
         tokens = np.concatenate(chunks)
 
     np.save(path, tokens)
