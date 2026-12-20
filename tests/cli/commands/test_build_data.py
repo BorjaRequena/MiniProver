@@ -4,7 +4,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from miniprover.cli import app
-from miniprover.data.build import load_shard
+from miniprover.data.build import load_mask, load_shard
 
 
 def build(*args: str) -> tuple[int, str]:
@@ -35,6 +35,16 @@ def test_an_invalid_output_name_is_a_one_line_error(tmp_path: Path) -> None:
     assert "error: out_path must be a name without an extension" in output
 
 
+def test_sft_writes_the_companion_mask_shard(tmp_path: Path) -> None:
+    out = tmp_path / "sft"
+    code, _ = build("--kind", "sft", "--tokens", "2K", "--out", str(out), "--seed", "1")
+    assert code == 0
+    tokens = load_shard(out.with_suffix(".npy"))
+    mask = load_mask(out.with_suffix(".npy"))
+    assert mask is not None
+    assert mask.shape == tokens.shape
+
+
 def test_an_unknown_kind_is_a_usage_error(tmp_path: Path) -> None:
-    code, _ = build("--kind", "sft", "--tokens", "1K", "--out", str(tmp_path / "x"))
+    code, _ = build("--kind", "rl", "--tokens", "1K", "--out", str(tmp_path / "x"))
     assert code == 2
