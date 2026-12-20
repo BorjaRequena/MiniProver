@@ -107,10 +107,10 @@ def train_step(
     device = next(model.parameters()).device
     for param_group in optimizer.param_groups:
         param_group["lr"] = lr
-    loss_mask = None if batch.loss_mask is None else batch.loss_mask.to(device)
+    batch = batch.to(device)
     with autocast(device, amp_dtype):
-        logits = model(batch.inputs.to(device))
-        loss = cross_entropy_loss(logits, batch.targets.to(device), loss_mask)
+        logits = model(batch.inputs)
+        loss = cross_entropy_loss(logits, batch.targets, batch.loss_mask)
     loss.backward()
     preclip_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
     optimizer.step()
@@ -139,13 +139,13 @@ def evaluate(
     total_loss = torch.zeros((), device=device)
     total_tokens = torch.zeros((), device=device)
     for _ in range(n_batches):
-        batch = sample_batch(tokens, batch_size=batch_size, seq_len=seq_len, rng=rng, mask=mask)
-        targets = batch.targets.to(device)
-        loss_mask = None if batch.loss_mask is None else batch.loss_mask.to(device)
+        batch = sample_batch(tokens, batch_size=batch_size, seq_len=seq_len, rng=rng, mask=mask).to(
+            device
+        )
         with autocast(device, amp_dtype):
-            logits = model(batch.inputs.to(device))
-        n_tokens = targets.numel() if loss_mask is None else loss_mask.sum()
-        total_loss += cross_entropy_loss(logits, targets, loss_mask) * n_tokens
+            logits = model(batch.inputs)
+        n_tokens = batch.targets.numel() if batch.loss_mask is None else batch.loss_mask.sum()
+        total_loss += cross_entropy_loss(logits, batch.targets, batch.loss_mask) * n_tokens
         total_tokens += n_tokens
     model.train(was_training)
     return (total_loss / total_tokens.clamp(min=1)).item()
@@ -223,7 +223,7 @@ def train(config: TrainConfig) -> Path:
     validators = _validators(config, state.model, amp_dtype)
 
     if validators and state.step == 0:
-        metrics.log(0, **{name: evaluate_val() for name, evaluate_val in validators})
+        metrics.log(0, **_evaluate_all(validators))
     throughput = Throughput()
     total = config.schedule.total_steps
     while state.step < total:
@@ -249,7 +249,7 @@ def train(config: TrainConfig) -> Path:
                 tok_per_s=throughput.rate(),
             )
         if validators and _due(state.step, config.run.eval_every, total):
-            metrics.log(state.step, **{name: evaluate_val() for name, evaluate_val in validators})
+            metrics.log(state.step, **_evaluate_all(validators))
             throughput.reset()
         if _due(state.step, config.run.checkpoint_every, total):
             _save(state, config, out_dir)
@@ -260,6 +260,10 @@ def train(config: TrainConfig) -> Path:
 def _due(step: int, every: int, total: int) -> bool:
     """Periodic actions run every `every` steps, and always after the last one."""
     return step % every == 0 or step == total
+
+
+def _evaluate_all(validators: list[tuple[str, Callable[[], float]]]) -> dict[str, float]:
+    return {name: evaluate_val() for name, evaluate_val in validators}
 
 
 def _validators(

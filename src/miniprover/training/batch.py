@@ -30,6 +30,13 @@ class Batch:
     targets: Tensor
     loss_mask: Tensor | None = None
 
+    def to(self, device: torch.device | str) -> Batch:
+        return Batch(
+            inputs=self.inputs.to(device),
+            targets=self.targets.to(device),
+            loss_mask=None if self.loss_mask is None else self.loss_mask.to(device),
+        )
+
 
 def sample_batch(
     tokens: npt.NDArray[np.uint8],
@@ -110,6 +117,10 @@ def sample_mixture(
         raise ValueError("mixture must contain at least one shard")
     if any(weight <= 0 for weight in weights):
         raise ValueError("every mixture weight must be positive")
+    if batch_size < 1 or seq_len < 1:
+        raise ValueError(
+            f"batch_size and seq_len must be at least 1, got batch_size={batch_size} and seq_len={seq_len}."
+        )
     shard_masks: Sequence[npt.NDArray[np.uint8] | None] = (
         [None] * len(shards) if masks is None else masks
     )

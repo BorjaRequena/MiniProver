@@ -5,6 +5,6 @@ loss mask is applied, and which learning-rate schedule is used. RL is a
 separate loop and does not live here.
 """
 
-from .batch import Batch, sample_batch
+from .batch import Batch, sample_batch, sample_mixture
 
-__all__ = ["Batch", "sample_batch"]
+__all__ = ["Batch", "sample_batch", "sample_mixture"]

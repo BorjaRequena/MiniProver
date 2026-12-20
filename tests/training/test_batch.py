@@ -239,3 +239,21 @@ class TestLossMask:
                 rng=rng(),
                 masks=[None],
             )
+
+    def test_mixture_rejects_non_positive_batch_size(self) -> None:
+        with pytest.raises(ValueError, match="batch_size"):
+            sample_mixture(
+                [low_shard(), high_shard()], [1.0, 1.0], batch_size=0, seq_len=SEQ_LEN, rng=rng()
+            )
+
+    def test_batch_to_moves_inputs_targets_and_optional_mask(self) -> None:
+        mask = np.ones(SHARD_LEN, dtype=np.uint8)
+        batch = sample_batch(
+            position_shard(), batch_size=BATCH_SIZE, seq_len=SEQ_LEN, rng=rng(), mask=mask
+        )
+        moved = batch.to("cpu")
+        assert torch.equal(moved.inputs, batch.inputs)
+        assert torch.equal(moved.targets, batch.targets)
+        assert moved.loss_mask is not None
+        assert batch.loss_mask is not None
+        assert torch.equal(moved.loss_mask, batch.loss_mask)
