@@ -1,0 +1,35 @@
+# SFT on chat-formatted (prompt, completion) pairs with prompt-loss masking:
+# ~4.9M tokens (300 steps at 32 × 512), ~3 min on an M3 Pro.
+#
+# Shards:
+#   miniprover build-data --kind sft --tokens 10M --out shards/sft --workers 8
+#   miniprover build-data --kind sft --tokens 1M --split test --seed 1 --out shards/sft_val --workers 4
+
+init_from: runs/midtrain_v1/ckpt_000300.pt
+load_optimizer: false
+
+data:
+  mixture:
+    - shard: shards/sft.npy
+      weight: 1.0
+  val_shards:
+    - name: sft
+      shard: shards/sft_val.npy
+    - name: pretrain
+      shard: shards/pretrain_val.npy
+  batch_size: 32
+  seq_len: 512
+
+schedule:
+  total_steps: 300
+  warmup_steps: 30
+  decay_steps: 270
+  max_lr: 3.0e-4
+  min_lr: 3.0e-5
+
+run:
+  out_dir: runs/sft_v1
+  log_every: 10
+  eval_every: 50
+  eval_batches: 20
+  checkpoint_every: 100
