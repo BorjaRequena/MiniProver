@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from miniprover.analysis import load_run, load_runs
+from miniprover.analysis import load_eval, load_run, load_runs
 from miniprover.training import metrics as metrics_module
 from miniprover.training.metrics import MetricsLog
 
@@ -71,3 +71,29 @@ def test_load_runs_stacks_runs_with_a_run_column(
     paths = [make_run(tmp_path / name, monkeypatch) for name in ("lr_a", "lr_b")]
     runs = load_runs(paths)
     assert runs.groupby("run").size().to_dict() == {"lr_a": 3, "lr_b": 3}
+
+
+def test_load_eval_reads_eval_json_into_a_difficulty_dataframe(tmp_path: Path) -> None:
+    payload = {
+        "checkpoint": "runs/sft_v1/ckpt_000300.pt",
+        "n_samples": 4,
+        "ks": [1, 4],
+        "overall": {
+            "n_problems": 10,
+            "pass_at_k": {"1": 0.3, "4": 0.6},
+            "failure_reasons": {"bad rule": 5},
+        },
+        "by_difficulty": {
+            "1": {"n_problems": 6, "pass_at_k": {"1": 0.5, "4": 0.8}},
+            "2": {"n_problems": 4, "pass_at_k": {"1": 0.0, "4": 0.3}},
+        },
+    }
+    report_path = tmp_path / "eval.json"
+    report_path.write_text(json.dumps(payload))
+    for target in (tmp_path, report_path):
+        report = load_eval(target)
+        assert report.pass_at_k == {1: 0.3, 4: 0.6}
+        assert report.failure_reasons == {"bad rule": 5}
+        assert report.by_difficulty["difficulty"].tolist() == [1, 2]
+        assert report.by_difficulty["pass@1"].tolist() == [0.5, 0.0]
+        assert report.by_difficulty["pass@4"].tolist() == [0.8, 0.3]

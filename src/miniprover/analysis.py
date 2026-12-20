@@ -65,3 +65,42 @@ def load_runs(paths: Iterable[str | Path]) -> pd.DataFrame:
     """Several runs stacked in long format, with a `run` column holding each directory name."""
     frames = [run.metrics.assign(run=run.name) for run in map(load_run, paths)]
     return pd.concat(frames, ignore_index=True)
+
+
+@dataclass(frozen=True)
+class EvalReport:
+    path: Path
+    metadata: dict[str, Any]
+    overall: dict[str, Any]
+    by_difficulty: pd.DataFrame  # columns: difficulty, n_problems, pass@1, ...
+
+    @property
+    def pass_at_k(self) -> dict[int, float]:
+        return {int(k): float(v) for k, v in self.overall["pass_at_k"].items()}
+
+    @property
+    def failure_reasons(self) -> dict[str, int]:
+        return {str(k): int(v) for k, v in self.overall.get("failure_reasons", {}).items()}
+
+
+def load_eval(path: str | Path) -> EvalReport:
+    """Load an `eval.json` written by `miniprover eval` (accepts a run dir or JSON file)."""
+    file = Path(path)
+    if file.is_dir():
+        file = file / "eval.json"
+    raw = json.loads(file.read_text())
+    rows = [
+        {
+            "difficulty": int(diff) if diff.isdigit() else diff,
+            "n_problems": group["n_problems"],
+            **{f"pass@{k}": value for k, value in group["pass_at_k"].items()},
+        }
+        for diff, group in raw["by_difficulty"].items()
+    ]
+    metadata = {k: v for k, v in raw.items() if k not in {"overall", "by_difficulty"}}
+    return EvalReport(
+        path=file,
+        metadata=metadata,
+        overall=raw["overall"],
+        by_difficulty=pd.DataFrame(rows),
+    )
