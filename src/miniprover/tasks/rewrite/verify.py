@@ -22,6 +22,13 @@ class Verdict:
     message: str
     line: int | None = None  # 1-based line of the first error, for feedback
 
+    @property
+    def reason(self) -> str:
+        """Error message without any leading 'line N: ' prefix, for aggregation."""
+        if self.line is not None:
+            return self.message.removeprefix(f"line {self.line}: ")
+        return self.message
+
 
 def check_proof(text: str, lhs: Expr, rhs: Expr, max_steps: int = MAX_STEPS) -> Verdict:
     lines = [line.strip() for line in text.strip().splitlines() if line.strip()]

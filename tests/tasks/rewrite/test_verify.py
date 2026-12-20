@@ -91,6 +91,8 @@ class TestRejectsInvalidProofs:
         assert not verdict.ok
         assert message in verdict.message
         assert verdict.line == line
+        assert not verdict.reason.startswith("line ")
+        assert message in verdict.reason
 
     def test_rejects_proofs_longer_than_max_steps(self) -> None:
         verdict = check_proof(PROOF, LHS, RHS, max_steps=1)
