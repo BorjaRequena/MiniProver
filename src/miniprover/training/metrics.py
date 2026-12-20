@@ -9,7 +9,15 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_FORMATS = {"loss": ".4f", "val_loss": ".4f", "lr": ".2e", "grad_norm": ".3f", "tok_per_s": ",.0f"}
+_FORMATS = {"loss": ".4f", "lr": ".2e", "grad_norm": ".3f", "tok_per_s": ",.0f"}
+
+
+def _format_spec(name: str) -> str:
+    if name in _FORMATS:
+        return _FORMATS[name]
+    if name.endswith("_loss"):
+        return ".4f"
+    return ".4g"
 
 
 class MetricsLog:
@@ -28,7 +36,7 @@ class MetricsLog:
         with self.path.open("a") as f:
             f.write(json.dumps(record) + "\n")
         parts = [f"step {step:6d}"]
-        parts += [f"{k} {v:{_FORMATS.get(k, '.4g')}}" for k, v in metrics.items()]
+        parts += [f"{k} {v:{_format_spec(k)}}" for k, v in metrics.items()]
         logger.info(" | ".join(parts))
 
 

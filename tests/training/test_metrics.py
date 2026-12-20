@@ -57,8 +57,12 @@ class TestMetricsLog:
         # the expected line is spelled out because its format is what is being specified:
         # the step padded to 6, losses to 4 decimals, throughput with thousands separators
         with caplog.at_level(logging.INFO, logger=metrics.__name__):
-            MetricsLog(tmp_path / "log.jsonl").log(10, loss=1.23456, tok_per_s=39123.4)
-        assert caplog.messages == ["step     10 | loss 1.2346 | tok_per_s 39,123"]
+            MetricsLog(tmp_path / "log.jsonl").log(
+                10, loss=1.23456, sft_val_loss=0.2, tok_per_s=39123.4
+            )
+        assert caplog.messages == [
+            "step     10 | loss 1.2346 | sft_val_loss 0.2000 | tok_per_s 39,123"
+        ]
 
 
 class TestThroughput:

@@ -82,7 +82,7 @@ def normalize_config_dict(config: dict[str, Any]) -> dict[str, Any]:
     Saved configs and YAML from before the mixture schema still load, and a
     resume comparison sees the same keys on both sides.
     """
-    normalized = dataclasses.asdict(config) if dataclasses.is_dataclass(config) else dict(config)
+    normalized = dict(config)
     data = normalized.get("data")
     if not isinstance(data, dict):
         return normalized
