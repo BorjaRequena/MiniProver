@@ -1,0 +1,21 @@
+# Vanilla GRPO (DeepSeekMath / DeepSeek-R1):
+#   - Group std normalization (normalize_std=true)
+#   - Symmetric PPO clipping (0.2 / 0.2)
+#   - Sequence-level loss averaging (loss_type=sequence)
+#   - Schulman k3 KL anchor to SFT reference (kl_coef=0.04)
+#   - Fixed prompt batching (dynamic_sampling=false)
+
+import: [base.yaml]
+
+algo:
+  normalize_std: true
+  clip_low: 0.2
+  clip_high: 0.2
+  loss_type: sequence
+  kl_coef: 0.04
+  use_cispo: false
+  ppo_epochs: 2
+  mini_batch_size: 32
+
+run:
+  out_dir: runs/rl_grpo_v1

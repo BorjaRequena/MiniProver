@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from omegaconf.errors import ConfigKeyError, MissingMandatoryValue, ValidationError
 
-from miniprover.cli.config import load_train_config, to_yaml
+from miniprover.cli.config import load_rl_config, load_train_config, to_yaml
 from miniprover.tokenizer import CharTokenizer
 
 CONFIGS = Path(__file__).parents[2] / "configs"
@@ -111,4 +111,7 @@ run: {out_dir: runs/test}
         "path", sorted(CONFIGS.rglob("*.yaml")), ids=lambda p: str(p.relative_to(CONFIGS))
     )
     def test_every_config_in_the_repo_loads(self, path: Path) -> None:
-        load_train_config(path)
+        if path.relative_to(CONFIGS).parts[0] == "rl":
+            load_rl_config(path)
+        else:
+            load_train_config(path)

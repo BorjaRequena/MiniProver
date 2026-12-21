@@ -1,0 +1,23 @@
+# CISPO (MiniMax-M1 / Mistral Leanstral) + Dr. GRPO + DAPO Dynamic Sampling:
+#   - Stop-gradient clipped importance weights (use_cispo=true): keeps bounded
+#     gradients alive on clipped reasoning tokens instead of zeroing them
+#   - Dr. GRPO advantage (normalize_std=false), token-level loss, Clip-Higher, no KL
+
+import: [base.yaml]
+
+rollout:
+  dynamic_sampling: true
+  max_oversample_rounds: 4
+
+algo:
+  normalize_std: false
+  clip_low: 0.2
+  clip_high: 0.28
+  loss_type: token
+  kl_coef: 0.0
+  use_cispo: true
+  ppo_epochs: 2
+  mini_batch_size: 32
+
+run:
+  out_dir: runs/rl_cispo_v1

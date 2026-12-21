@@ -55,7 +55,12 @@ def load_run(path: str | Path) -> Run:
     config = json.loads((path / "config.json").read_text())
     records = pd.read_json(path / "log.jsonl", lines=True)
     metrics = records.groupby("step", as_index=False).last().sort_values("step")
-    metrics["tokens"] = metrics["step"] * config["data"]["batch_size"] * config["data"]["seq_len"]
+    if "data" in config:
+        metrics["tokens"] = (
+            metrics["step"] * config["data"]["batch_size"] * config["data"]["seq_len"]
+        )
+    elif "total_tokens" in metrics:
+        metrics["tokens"] = metrics["total_tokens"]
     if "time" in metrics:
         metrics["elapsed_s"] = metrics["time"] - metrics["time"].min()
     return Run(path=path, config=config, metrics=metrics.reset_index(drop=True))

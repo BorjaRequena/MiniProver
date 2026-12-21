@@ -1,0 +1,25 @@
+# DAPO + Dr. GRPO:
+#   - Dr. GRPO: drop group std division (normalize_std=false)
+#   - DAPO Clip-Higher: asymmetric bounds (clip_low=0.2, clip_high=0.28)
+#   - Token-level loss aggregation (loss_type=token)
+#   - No KL penalty (kl_coef=0.0) — exact verifier prevents reward hacking
+#   - DAPO Dynamic Sampling: oversample to replace zero-variance groups
+
+import: [base.yaml]
+
+rollout:
+  dynamic_sampling: true
+  max_oversample_rounds: 4
+
+algo:
+  normalize_std: false
+  clip_low: 0.2
+  clip_high: 0.28
+  loss_type: token
+  kl_coef: 0.0
+  use_cispo: false
+  ppo_epochs: 2
+  mini_batch_size: 32
+
+run:
+  out_dir: runs/rl_dapo_v1

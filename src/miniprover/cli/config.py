@@ -18,6 +18,7 @@ from typing import Any
 
 from omegaconf import DictConfig, OmegaConf
 
+from ..rl.config import RLConfig
 from ..tokenizer import CharTokenizer
 from ..training.config import TrainConfig, normalize_config_dict
 
@@ -43,11 +44,25 @@ def load_train_config(path: str | Path, overrides: Sequence[str] = ()) -> TrainC
     return config
 
 
-def to_yaml(config: TrainConfig) -> str:
+def load_rl_config(path: str | Path, overrides: Sequence[str] = ()) -> RLConfig:
+    """Merge a YAML (or JSON) config file and dotted overrides onto `RLConfig`."""
+    merged = OmegaConf.merge(
+        OmegaConf.structured(RLConfig),
+        *_load_with_imports(Path(path), normalize=False),
+        OmegaConf.from_dotlist(list(overrides)),
+    )
+    config = OmegaConf.to_object(merged)
+    assert isinstance(config, RLConfig)
+    return config
+
+
+def to_yaml(config: TrainConfig | RLConfig) -> str:
     return OmegaConf.to_yaml(OmegaConf.structured(config))
 
 
-def _load_with_imports(path: Path, seen: tuple[Path, ...] = ()) -> list[DictConfig]:
+def _load_with_imports(
+    path: Path, seen: tuple[Path, ...] = (), *, normalize: bool = True
+) -> list[DictConfig]:
     """The file's imports, depth first, followed by the file itself."""
     path = path.resolve()
     if path in seen:
@@ -56,9 +71,13 @@ def _load_with_imports(path: Path, seen: tuple[Path, ...] = ()) -> list[DictConf
     if not isinstance(loaded, DictConfig):
         raise TypeError(f"{path} must contain a mapping at the top level")
     imports: list[Any] = list(loaded.pop("import", []))
-    configs = [c for name in imports for c in _load_with_imports(path.parent / name, (*seen, path))]
+    configs = [
+        c
+        for name in imports
+        for c in _load_with_imports(path.parent / name, (*seen, path), normalize=normalize)
+    ]
     container = OmegaConf.to_container(loaded, resolve=False)
     if not isinstance(container, dict):
         raise TypeError(f"{path} must contain a mapping at the top level")
     raw: dict[str, Any] = {str(key): value for key, value in container.items()}
-    return [*configs, OmegaConf.create(normalize_config_dict(raw))]
+    return [*configs, OmegaConf.create(normalize_config_dict(raw) if normalize else raw)]
