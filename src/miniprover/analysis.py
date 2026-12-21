@@ -109,3 +109,96 @@ def load_eval(path: str | Path) -> EvalReport:
         overall=raw["overall"],
         by_difficulty=pd.DataFrame(rows),
     )
+
+
+# Shared plotting palette (from BorjaRequena/step)
+RGB = tuple[float, float, float]
+
+COLOR_ORDER: tuple[str, ...] = ("blue", "orange", "yellow", "purple", "green")
+COLOR_DICT: dict[str, dict[str, RGB]] = {
+    "blue": {
+        "dark": (0.2745098, 0.4, 0.6),
+        "medium": (0.39607843, 0.5254902, 0.71764706),
+        "light": (0.65098039, 0.79215686, 0.94117647),
+    },
+    "orange": {
+        "dark": (0.71764706, 0.36470588, 0.24313725),
+        "medium": (0.88627451, 0.4627451, 0.34901961),
+        "light": (1.0, 0.63921569, 0.44705882),
+    },
+    "yellow": {
+        "dark": (0.85882353, 0.58431373, 0.18039216),
+        "medium": (0.89803922, 0.68235294, 0.39607843),
+        "light": (0.96470588, 0.84705882, 0.52941176),
+    },
+    "purple": {
+        "dark": (0.6627451, 0.16078431, 0.30980392),
+        "medium": (0.7372549, 0.39607843, 0.55294118),
+        "light": (0.89019608, 0.38823529, 0.52941176),
+    },
+    "green": {
+        "dark": (0.22352941, 0.46666667, 0.4549019607843137),
+        "medium": (0.29803922, 0.60784314, 0.58431373),
+        "light": (0.50980392, 0.76862745, 0.76470588),
+    },
+}
+
+COLORS: list[RGB] = [COLOR_DICT[k]["medium"] for k in COLOR_ORDER]
+COLORS_LIGHT: list[RGB] = [COLOR_DICT[k]["light"] for k in COLOR_ORDER]
+COLORS_DARK: list[RGB] = [COLOR_DICT[k]["dark"] for k in COLOR_ORDER]
+NEUTRAL_GRAY: RGB = (0.48, 0.50, 0.54)
+
+STAGE_COLORS: dict[str, RGB] = {
+    "Pretrain": NEUTRAL_GRAY,
+    "Midtrain": COLOR_DICT["yellow"]["dark"],
+    "SFT": COLOR_DICT["blue"]["medium"],
+    "Vanilla GRPO": COLOR_DICT["orange"]["medium"],
+    "DAPO + Dr. GRPO": COLOR_DICT["green"]["medium"],
+    "CISPO": COLOR_DICT["purple"]["medium"],
+}
+
+
+def apply_plot_style(*, dpi: int = 130) -> None:
+    """Configure matplotlib rcParams with the project's shared palette and clean axes."""
+    import matplotlib.pyplot as plt  # noqa: PLC0415
+    from cycler import cycler  # noqa: PLC0415
+
+    plt.rcParams.update(
+        {
+            "figure.dpi": dpi,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.grid": True,
+            "grid.alpha": 0.2,
+            "lines.linewidth": 2.0,
+            "axes.prop_cycle": cycler(color=COLORS),
+            "font.size": 10,
+        }
+    )
+
+
+def step_colormaps() -> dict[str, Any]:
+    """Custom sequential colormaps matching the `step` palette (`blue`, `orange`, `points`)."""
+    import matplotlib.colors as clr  # noqa: PLC0415
+
+    return {
+        "blue": clr.LinearSegmentedColormap.from_list(
+            "step_blue",
+            ["w", COLOR_DICT["blue"]["light"], COLOR_DICT["blue"]["dark"]],
+            N=256,
+        ),
+        "orange": clr.LinearSegmentedColormap.from_list(
+            "step_orange",
+            ["w", COLOR_DICT["orange"]["light"], COLOR_DICT["orange"]["dark"]],
+            N=256,
+        ),
+        "points": clr.LinearSegmentedColormap.from_list(
+            "step_points",
+            [
+                COLOR_DICT["yellow"]["light"],
+                COLOR_DICT["purple"]["light"],
+                COLOR_DICT["blue"]["medium"],
+            ],
+            N=256,
+        ),
+    }
